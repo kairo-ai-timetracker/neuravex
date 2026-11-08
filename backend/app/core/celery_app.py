@@ -34,6 +34,15 @@ celery_app.conf.update(
     result_serializer="json",
     timezone="UTC",
     enable_utc=True,
+    # Without a limit Celery starts one process per CPU it sees — on a cloud
+    # host that is the whole machine's CPUs, each process holding its own
+    # copy of numpy/SQLAlchemy in memory, which is billed. Three jobs run on
+    # a timer; two processes are enough.
+    worker_concurrency=int(os.getenv("CELERY_CONCURRENCY", "2")),
+    # Recycle a process now and then so memory it grew to doesn't stay held.
+    worker_max_tasks_per_child=200,
+    # Nothing reads the tasks' return values; storing them only fills Redis.
+    task_ignore_result=True,
 )
 
 celery_app.conf.beat_schedule = {
