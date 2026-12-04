@@ -63,6 +63,8 @@ def calculate_position_size(
         return PositionSizeResult(quantity=0.0, notional=0.0, risk_amount=0.0, capped_by=capped_by or "no_room")
 
     actual_risk_amount = quantity * stop_distance
+    # float(): an ATR-based stop makes these numpy floats, which the database
+    # driver can't store (every stocks buy failed to save on 2026-11-30..12-03).
     return PositionSizeResult(
-        quantity=quantity, notional=notional, risk_amount=actual_risk_amount, capped_by=capped_by
+        quantity=float(quantity), notional=float(notional), risk_amount=float(actual_risk_amount), capped_by=capped_by
     )
