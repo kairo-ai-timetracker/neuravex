@@ -1,0 +1,126 @@
+import asyncio
+import unittest
+from datetime import datetime, timedelta
+from unittest import mock
+
+import numpy as np
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from backend.app.core import tasks
+from backend.app.models import models as m
+from tests.test_entry_filters import NOW, _AlwaysLong, _Exchange
+from tests.test_exits_and_candles import _Store
+from trading_engine.agent import AgentConfig, NeuravexAgent
+from trading_engine.learning.trade_model import Trade, apply_filter, choose_threshold, train, win_probability
+from trading_engine.learning.tuner import STARTING_RULES, RunScore, better, learn_trade_model, score, variants
+from trading_engine.risk.risk_engine import PortfolioState
+
+
+def _trades(n, seed=0):
+    """Trades that lose when `bad` is high and win otherwise, plus noise."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(n):
+        bad = rng.random()
+        out.append(Trade({"bad": bad, "noise": rng.random()}, -10.0 if bad > 0.6 else 8.0))
+    return out
+
+
+class TestTradeModel(unittest.TestCase):
+    def test_learns_which_entries_lose(self):
+        model = train(_trades(200))
+        self.assertLess(win_probability(model, {"bad": 0.9, "noise": 0.5}), 0.3)
+        self.assertGreater(win_probability(model, {"bad": 0.1, "noise": 0.5}), 0.7)
+
+    def test_threshold_helps_on_unseen_trades(self):
+        model = train(_trades(200))
+        chosen = choose_threshold(model, _trades(200))
+        check = apply_filter(model, _trades(100, seed=1), chosen.threshold)
+        self.assertGreater(check.gain, 0)
+
+    def test_no_threshold_when_nothing_helps(self):
+        trades = [Trade({"x": float(i % 2)}, 5.0) for i in range(50)]  # all winners
+        self.assertIsNone(choose_threshold(train(trades), trades))
+
+
+class TestTuner(unittest.TestCase):
+    def test_variants_change_one_rule(self):
+        stops = [v["stop_atr_multiple"] for v in variants(STARTING_RULES["crypto"], "stop_atr_multiple")]
+        self.assertEqual(stops, [2.0, 4.0])
+        trends = [v["entry_trend_ema"] for v in variants(STARTING_RULES["crypto"], "entry_trend_ema")]
+        self.assertEqual(trends, [None, 100])
+
+    def test_a_variant_must_win_on_both_parts(self):
+        current = RunScore({}, train_return=5.0, validation_return=2.0, validation_drawdown=4.0, trades=[])
+        self.assertTrue(better(current, RunScore({}, 5.0, 3.5, 5.0, [])))
+        self.assertFalse(better(current, RunScore({}, 4.0, 9.0, 4.0, [])))  # worse before: luck
+        self.assertFalse(better(current, RunScore({}, 6.0, 2.5, 4.0, [])))  # not clearly better
+        self.assertFalse(better(current, RunScore({}, 6.0, 9.0, 7.0, [])))  # deeper drop
+
+    def test_score_splits_the_curve(self):
+        start = datetime(2026, 1, 1)
+        curve = [((start + timedelta(days=d)).isoformat(), e) for d, e in [(0, 100), (10, 110), (20, 99), (30, 121)]]
+        run = score({}, {"curve": curve, "trades": []}, start + timedelta(days=10))
+        self.assertAlmostEqual(run.train_return, 10.0)
+        self.assertAlmostEqual(run.validation_return, 10.0)
+        self.assertAlmostEqual(run.validation_drawdown, 10.0)
+
+    def test_trade_model_needs_enough_trades(self):
+        split = datetime(2026, 6, 1)
+        run = RunScore({}, 0, 0, 0, trades=[(split - timedelta(days=1), "X", 1.0, {"a": 1.0})] * 5)
+        model, threshold, message, _ = learn_trade_model(run, split, [])
+        self.assertIsNone(model)
+        self.assertIn("too few trades", message)
+
+
+def _decide(**config):
+    state = PortfolioState(equity=10_000, peak_equity=10_000, cash=10_000, daily_pnl=0, daily_start_equity=10_000,
+                           open_positions={})
+    agent = NeuravexAgent(
+        exchange=_Exchange({"X/USDC": 1}), strategies=[_AlwaysLong()], store=_Store(state),
+        config=AgentConfig(symbols=["X/USDC"], dry_run=True, **config), account_id="a", clock=lambda: NOW,
+    )
+    return asyncio.run(agent.run_tick())[0]
+
+
+class TestAgentUsesTheModel(unittest.TestCase):
+    def test_features_are_kept_with_the_entry(self):
+        decision = _decide()
+        self.assertIn("trend_200", decision.entry_features)
+        self.assertEqual(decision.entry_features["strategy_always_long"], 1.0)
+
+    def test_a_losing_kind_of_entry_is_held_back(self):
+        always_lose = {"names": ["confidence"], "mean": [0.0], "std": [1.0], "coef": [0.0], "bias": -5.0}
+        decision = _decide(entry_model=always_lose, entry_model_threshold=0.5)
+        self.assertEqual(decision.action, "NO_TRADE")
+        self.assertIn("Learned from past trades", decision.reasons_against[-1])
+
+
+class TestLearnedRulesInProduction(unittest.TestCase):
+    def setUp(self):
+        engine = create_engine("sqlite://")
+        m.Base.metadata.create_all(engine)
+        self.session = Session(engine)
+        self.account = m.Account(user_id="u1", name="stocks")
+        self.session.add(self.account)
+        self.session.flush()
+        patcher = mock.patch.object(tasks, "ensure_learning_tables")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_starting_rules_until_something_is_learned(self):
+        self.assertEqual(tasks._agent_rules(self.session, self.account, "stocks", True), STARTING_RULES["stocks"])
+
+    def test_learned_rules_and_model_apply_to_simulation_only(self):
+        model = {"names": [], "mean": [], "std": [], "coef": [], "bias": 0.0}
+        self.session.add(m.LearnedSettings(account_id=self.account.id, params={**STARTING_RULES["stocks"],
+                         "stop_atr_multiple": 4.0}, model=model, model_threshold=0.45))
+        self.session.flush()
+        rules = tasks._agent_rules(self.session, self.account, "stocks", True)
+        self.assertEqual((rules["stop_atr_multiple"], rules["entry_model_threshold"]), (4.0, 0.45))
+        self.assertEqual(tasks._agent_rules(self.session, self.account, "stocks", False), STARTING_RULES["stocks"])
+
+
+if __name__ == "__main__":
+    unittest.main()

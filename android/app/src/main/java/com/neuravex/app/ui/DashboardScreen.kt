@@ -89,6 +89,7 @@ fun DashboardScreen(configStore: AppConfigStore, accountId: String, market: Stri
     // actually holds.
     var executionVenue by remember { mutableStateOf<String?>(null) }
     var dailyStats by remember { mutableStateOf<List<DailyDecisionStats>>(emptyList()) }
+    var learning by remember { mutableStateOf<com.neuravex.app.data.LearningOut?>(null) }
     // View-only — never traded, never gates any AI decision. See
     // EthereumMainnetBalanceChecker's class doc for why this is kept
     // completely separate from the Polygon side.
@@ -185,6 +186,18 @@ fun DashboardScreen(configStore: AppConfigStore, accountId: String, market: Stri
                 configStore.lastHeldAssets
             }
             delay(15_000)
+        }
+    }
+
+    // The nightly learning changes at most once a day.
+    LaunchedEffect(Unit) {
+        while (true) {
+            try {
+                api.getLearning(accountId).body()?.let { learning = it }
+            } catch (e: Exception) {
+                // Just keeps the last result until the next try.
+            }
+            delay(300_000)
         }
     }
 
@@ -388,6 +401,11 @@ fun DashboardScreen(configStore: AppConfigStore, accountId: String, market: Stri
             }
         }
 
+        learning?.let { l ->
+            item { SectionTitle("What the bot learned") }
+            item { LearningCard(l) }
+        }
+
         // Most decisions are "no trade"; those hide behind the switch so the
         // actual trades don't drown in them. The server keeps them all.
         val shownDecisions = if (showSkippedDecisions) decisions else decisions.filter { it.executed }
@@ -423,6 +441,53 @@ fun DashboardScreen(configStore: AppConfigStore, accountId: String, market: Stri
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LearningCard(learning: com.neuravex.app.data.LearningOut) {
+    var expanded by remember { mutableStateOf(false) }
+    GlassCard(modifier = Modifier.fillMaxWidth(), glow = NeuravexColors.Aurora) {
+        Text(
+            if (learning.learned) "Rules it uses now" else "Starting rules (nothing learned yet)",
+            color = NeuravexColors.SilverDim, style = MaterialTheme.typography.labelMedium,
+        )
+        Text(learning.rules, color = NeuravexColors.Silver, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            if (learning.model_on) "Trade model: on — skips entries that looked like past losers"
+            else "Trade model: off — not enough proof yet",
+            color = if (learning.model_on) NeuravexColors.Profit else NeuravexColors.SilverDim,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        val shown = if (expanded) learning.events else learning.events.take(3)
+        if (shown.isEmpty()) {
+            Text(
+                "It practises on past prices every night at 02:30 and reports here.",
+                color = NeuravexColors.SilverDim, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+        shown.forEach { e ->
+            Text(e.created_at.take(10), color = NeuravexColors.SilverDim, style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(top = 8.dp))
+            Text(
+                e.message,
+                color = when (e.kind) {
+                    "rules_changed" -> NeuravexColors.Profit
+                    "error" -> NeuravexColors.Amber
+                    else -> NeuravexColors.Silver
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (learning.events.size > 3) {
+            Text(
+                if (expanded) "Show less" else "Show all ${learning.events.size}",
+                color = NeuravexColors.VioletGlow, style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(top = 8.dp).clickable { expanded = !expanded },
+            )
         }
     }
 }

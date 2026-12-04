@@ -56,6 +56,11 @@ celery_app.conf.beat_schedule = {
         # resolution is one minute, and this needs to be faster than that.
         "schedule": 30.0,
     },
+    "neuravex-nightly-learning": {
+        "task": "backend.app.core.tasks.run_nightly_learning",
+        # Quiet hours: US markets closed, crypto quiet. See trading_engine/learning/tuner.py.
+        "schedule": crontab(hour=1, minute=30),
+    },
     "neuravex-equity-movement-check": {
         "task": "backend.app.core.tasks.check_equity_movement",
         # Every 2 minutes — frequent enough to catch a fast move without

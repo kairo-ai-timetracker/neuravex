@@ -46,6 +46,7 @@ def record_closed_trade(session: Session, account_id: str, opening: m.AIDecision
             "pnl": float(pnl),
             "strategies": opening.contributing_strategies or [],
             "regime": (opening.score_breakdown or {}).get("entry_regime"),
+            "features": (opening.score_breakdown or {}).get("entry_features"),
         },
     ))
 
@@ -222,7 +223,8 @@ class SqlDataStore:
             # below, this one was NOT covered by the earlier numpy fix.
             final_score=_json_safe(decision.score.final_score) if decision.score else 0.0,
             score_breakdown=(
-                {**_json_safe(vars(decision.score)), "entry_regime": decision.entry_regime} if decision.score else {}
+                {**_json_safe(vars(decision.score)), "entry_regime": decision.entry_regime,
+                 "entry_features": _json_safe(decision.entry_features)} if decision.score else {}
             ),
             reasons_for=decision.reasons_for, reasons_against=decision.reasons_against,
             contributing_strategies=[s.strategy_name for s in decision.contributing_signals],

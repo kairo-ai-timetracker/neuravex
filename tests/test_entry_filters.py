@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
-from backend.app.core.tasks import _entry_rules
+from trading_engine.learning.tuner import STARTING_RULES
 from tests.test_exits_and_candles import _Store
 from trading_engine.agent import AgentConfig, NeuravexAgent
 from trading_engine.execution.exchange_interface import Candle
@@ -78,10 +78,10 @@ class TestEntryFilters(unittest.TestCase):
         wide = atr_stop_price(110.0, closes + 1, closes - 1, closes, 3.0)
         self.assertAlmostEqual(110.0 - wide, 2 * (110.0 - narrow))
 
-    def test_metals_keeps_the_old_rules(self):
-        self.assertEqual(_entry_rules("metals"), {})
-        self.assertEqual(_entry_rules("stocks")["stop_atr_multiple"], 3.0)
-        self.assertEqual(_entry_rules("crypto")["entry_trend_ema"], 200)
+    def test_metals_starts_with_the_old_rules(self):
+        self.assertIsNone(STARTING_RULES["metals"]["entry_trend_ema"])
+        self.assertEqual(STARTING_RULES["stocks"]["stop_atr_multiple"], 3.0)
+        self.assertEqual(STARTING_RULES["crypto"]["entry_trend_ema"], 200)
 
 
 if __name__ == "__main__":

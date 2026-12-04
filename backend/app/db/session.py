@@ -59,6 +59,20 @@ def init_db() -> None:
     Base.metadata.create_all(bind=_get_engine())
 
 
+_learning_tables_ready = False
+
+
+def ensure_learning_tables() -> None:
+    """Creates the nightly learning's tables if they don't exist yet (only
+    those: init_db() isn't run against production)."""
+    global _learning_tables_ready
+    if not _learning_tables_ready:
+        from backend.app.models.models import LearnedSettings, LearningEvent
+        for model in (LearnedSettings, LearningEvent):
+            model.__table__.create(bind=_get_engine(), checkfirst=True)
+        _learning_tables_ready = True
+
+
 def get_db():
     session = _get_session_factory()()
     try:

@@ -6,11 +6,13 @@ from datetime import datetime, timedelta, timezone
 
 from backend.app.core.celery_app import celery_app
 from backend.app.core.config import settings as global_settings
-from backend.app.db.session import get_session
+from backend.app.db.session import ensure_learning_tables, get_session
 from backend.app.db.sql_data_store import SqlDataStore
 from backend.app.models import models as m
 from backend.app.api.portfolios import CRYPTO, market_of
 from trading_engine.execution.market_universe import symbols_for
+from trading_engine.learning.trade_model import Trade
+from trading_engine.learning.tuner import STARTING_RULES, learn
 from trading_engine.execution.yahoo_market_data import YahooMarketData, us_market_is_open
 from trading_engine.execution.route_costs import ROUND_TRIP_COST, slippage_bps_by_symbol
 from trading_engine.agent import AgentConfig, NeuravexAgent, PlannedOrder
@@ -119,18 +121,21 @@ def _lock_simulation_settings(session, account_settings: m.AccountSettings) -> m
     )
 
 
-# Trend filter, market breadth and a wider stop, per market. Chosen on older data,
-# then confirmed on Nov 2025 - Oct 2026 against the previous settings (replay):
-# crypto -17.8% -> +19.4% (but +2,107 of it from UNI alone), stocks -10.2% -> -1.8%.
-# Metals did worse with them (+25.1% -> +22.1%), so metals keeps the old rules.
-_ENTRY_RULES = {
-    "metals": {},
-}
-_DEFAULT_ENTRY_RULES = {"entry_trend_ema": 200, "entry_min_breadth": 0.5, "stop_atr_multiple": 3.0}
-
-
-def _entry_rules(market: str) -> dict:
-    return _ENTRY_RULES.get(market, _DEFAULT_ENTRY_RULES)
+def _agent_rules(session, account: m.Account, market: str, simulated: bool) -> dict:
+    """Entry/exit rules for the agent: the market's starting rules (see
+    tuner.STARTING_RULES), replaced by what the nightly learning adopted for
+    this account. Learned rules only ever apply to simulation."""
+    rules = dict(STARTING_RULES.get(market, STARTING_RULES[CRYPTO]))
+    if not simulated:
+        return rules
+    ensure_learning_tables()
+    learned = session.get(m.LearnedSettings, str(account.id))
+    if learned is not None:
+        rules.update(learned.params or {})
+        if learned.model:
+            rules["entry_model"] = learned.model
+            rules["entry_model_threshold"] = learned.model_threshold
+    return rules
 
 
 async def _build_paper_exchange(
@@ -376,9 +381,8 @@ def _build_agent_for_account(
         dry_run=not account_settings.ai_enabled,
         analysis_log_window_seconds=300,
         supervisor_enabled=True,
-        signal_exit_ema=20,
         round_trip_cost_by_symbol=ROUND_TRIP_COST,
-        **_entry_rules(market),
+        **_agent_rules(session, account, market, bool(account_settings.paper_trading_enabled)),
     )
     agent = NeuravexAgent(
         exchange=exchange, strategies=strategies, store=store,
@@ -511,7 +515,7 @@ def run_agent_tick() -> str:
                     asyncio.run(
                         _apply_simulated_exits(
                             exchange, store, account.id, last_prices, account_settings.max_balance_target,
-                            _entry_rules(market).get("stop_atr_multiple", 1.5),
+                            agent.config.stop_atr_multiple,
                         )
                     )
                     _persist_paper_state(store, account.id, account_settings, exchange, last_prices)
@@ -712,4 +716,88 @@ def check_equity_movement() -> str:
             )
             send_email(title, body)
 
+    return "ok"
+
+
+def _learning_inputs(session, account: m.Account) -> dict | None:
+    """Everything the nightly learning needs for one account, read up front so
+    no database transaction stays open during the (long) replays."""
+    account_settings = _get_or_create_settings(session, account)
+    if not account_settings.paper_trading_enabled:
+        return None  # learned rules only ever apply to simulation
+    market = market_of(account)
+    chosen = account_settings.symbols or []
+    allowed = list(ROUND_TRIP_COST) if market == CRYPTO else symbols_for(market)
+    symbols = [s for s in chosen if s in allowed] or allowed
+    learned = session.get(m.LearnedSettings, str(account.id))
+    own_trades = [
+        Trade(row.context["features"], float(row.context.get("pnl", 0.0)))
+        for row in session.query(m.RiskEvent).filter(
+            m.RiskEvent.account_id == str(account.id), m.RiskEvent.event_type == "closed_trade_sim",
+        )
+        if row.context and row.context.get("features")
+    ]
+    week_ago = datetime.utcnow() - timedelta(days=7)
+    snapshots = (
+        session.query(m.PortfolioSnapshot)
+        .filter_by(account_id=account.id, is_simulated=True)
+        .filter(m.PortfolioSnapshot.taken_at >= week_ago)
+        .order_by(m.PortfolioSnapshot.taken_at)
+    )
+    first, last = snapshots.first(), snapshots.order_by(None).order_by(m.PortfolioSnapshot.taken_at.desc()).first()
+    return {
+        "market": market, "symbols": symbols,
+        "params": (learned.params if learned else None) or dict(STARTING_RULES.get(market, STARTING_RULES[CRYPTO])),
+        "next_parameter": learned.next_parameter if learned else 0,
+        "own_trades": own_trades,
+        "equity": account_settings.paper_starting_balance or 10_000.0,
+        "floor": account_settings.min_balance_floor,
+        "week": (first.equity, last.equity) if first and last and first.equity else None,
+    }
+
+
+@celery_app.task(name="backend.app.core.tasks.run_nightly_learning")
+def run_nightly_learning() -> str:
+    """Once a night, per simulation account: replay the past year with the
+    current rules and a few variants, keep what clearly worked better on the
+    most recent part, and (re)train the trade model. See
+    trading_engine/learning/tuner.py."""
+    ensure_learning_tables()
+    with get_session() as session:
+        account_ids = [str(a.id) for a in session.query(m.Account).all()]
+    now = datetime.utcnow()
+    for account_id in account_ids:
+        try:
+            with get_session() as session:
+                inputs = _learning_inputs(session, session.get(m.Account, account_id))
+            if inputs is None:
+                continue
+            outcome = asyncio.run(learn(
+                market=inputs["market"], symbols=inputs["symbols"], params=inputs["params"],
+                next_parameter=inputs["next_parameter"], now=now, live_trades=inputs["own_trades"],
+                equity=inputs["equity"], floor=inputs["floor"], real_costs=inputs["market"] == CRYPTO,
+                weekly_report=now.weekday() == 6,
+            ))
+            with get_session() as session:
+                row = session.get(m.LearnedSettings, account_id) or m.LearnedSettings(account_id=account_id)
+                row.params, row.model, row.model_threshold = outcome.params, outcome.model, outcome.model_threshold
+                row.next_parameter, row.updated_at = outcome.next_parameter, datetime.utcnow()
+                session.add(row)
+                for kind, message, details in outcome.events:
+                    session.add(m.LearningEvent(account_id=account_id, kind=kind, message=message, details=details))
+                if now.weekday() == 6 and inputs["week"]:
+                    first, last = inputs["week"]
+                    session.add(m.LearningEvent(
+                        account_id=account_id, kind="weekly_report",
+                        message=f"This simulation over the last 7 days: {100 * (last / first - 1):+.1f}%.",
+                        details={"from": first, "to": last},
+                    ))
+            logger.info("Nightly learning for account %s: %s", account_id, [e[0] for e in outcome.events])
+        except Exception as e:  # noqa: BLE001 — one account's failure must not stop the others
+            logger.exception("Nightly learning failed for account %s: %s", account_id, e)
+            with get_session() as session:
+                session.add(m.LearningEvent(
+                    account_id=account_id, kind="error",
+                    message=f"Learning skipped tonight: {type(e).__name__}", details={"error": str(e)[:500]},
+                ))
     return "ok"

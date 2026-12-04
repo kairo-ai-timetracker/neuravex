@@ -15,6 +15,8 @@ import numpy as np
 from trading_engine.decision_engine import Decision, ScoreBreakdown, score_signals
 from trading_engine.execution.exchange_interface import Exchange, OrderType, Side
 from trading_engine.execution.live_guard import assert_live_order_allowed
+from trading_engine.learning.features import entry_features
+from trading_engine.learning.trade_model import win_probability
 from trading_engine.regime.regime_detector import detect_regime
 from trading_engine.risk.position_sizing import calculate_position_size
 from trading_engine.supervisor import ClosedTrade, SupervisorVerdict, evaluate_supervisor
@@ -160,6 +162,10 @@ class AgentConfig:
     entry_min_breadth: float | None = None
     # Stop distance in ATRs, used for both sizing and the stop itself.
     stop_atr_multiple: float = 1.5
+    # Learned from closed trades (trading_engine/learning/trade_model.py):
+    # new positions whose chance of winning is below the threshold are held back.
+    entry_model: dict | None = None
+    entry_model_threshold: float = 0.5
 
 
 class NeuravexAgent:
@@ -430,6 +436,20 @@ class NeuravexAgent:
                     f"Supervisor: these strategies recently lost money in {regime.market_regime.value}"
                 )
                 return decision
+
+            decision.entry_features = entry_features(
+                data, regime, decision.confidence, [s.strategy_name for s in decision.contributing_signals],
+            )
+            model = self.config.entry_model
+            if model is not None:
+                chance = win_probability(model, decision.entry_features)
+                if chance < self.config.entry_model_threshold:
+                    decision.action = "NO_TRADE"
+                    decision.reasons_against.append(
+                        f"Learned from past trades: entries like this won {chance:.0%} of the time "
+                        f"(needs {self.config.entry_model_threshold:.0%})"
+                    )
+                    return decision
 
         entry = current_price
         atr_value = float(atr(data.high, data.low, data.close)[-1])

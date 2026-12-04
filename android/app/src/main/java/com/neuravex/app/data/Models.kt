@@ -92,6 +92,22 @@ data class AccountSettingsOut(
     val paper_equity: Double = 1000.0,
 )
 
+/** What the nightly learning did (backend/app/api/learning.py). */
+@Serializable
+data class LearningOut(
+    val rules: String,
+    val learned: Boolean,
+    val model_on: Boolean,
+    val events: List<LearningEventOut> = emptyList(),
+)
+
+@Serializable
+data class LearningEventOut(
+    val created_at: String,
+    val kind: String,
+    val message: String,
+)
+
 @Serializable
 data class PortfolioOut(
     val market: String,

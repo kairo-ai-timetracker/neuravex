@@ -50,6 +50,9 @@ interface NeuravexApi {
         @Query("days") days: Int = 14,
     ): Response<List<DailyDecisionStats>>
 
+    @GET("/api/learning/{accountId}")
+    suspend fun getLearning(@Path("accountId") accountId: String): Response<LearningOut>
+
     @POST("/api/portfolios/{accountId}/ensure")
     suspend fun ensurePortfolios(@Path("accountId") accountId: String): Response<List<PortfolioOut>>
 

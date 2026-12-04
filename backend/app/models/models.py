@@ -439,3 +439,28 @@ class PendingNotification(Base):
     meta: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class LearnedSettings(Base):
+    """What the nightly learning (trading_engine/learning/tuner.py) settled on
+    for one simulation account: entry/exit rules and the trade model. Absent
+    means the market's starting rules."""
+    __tablename__ = "learned_settings"
+    account_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    model: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    model_threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Which rule the next night tries variants of (they take turns).
+    next_parameter: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class LearningEvent(Base):
+    """One line of "what the bot learned", shown in the app."""
+    __tablename__ = "learning_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    account_id: Mapped[str] = mapped_column(String(36), index=True)
+    kind: Mapped[str] = mapped_column(String(30))
+    message: Mapped[str] = mapped_column(String(1000))
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

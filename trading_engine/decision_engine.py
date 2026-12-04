@@ -58,6 +58,9 @@ class Decision:
     # The symbol's market regime when this was decided; the supervisor
     # judges strategies per regime.
     entry_regime: str | None = None
+    # The situation at a LONG entry (trading_engine/learning/features.py),
+    # kept with the trade so the trade model can learn which ones lose.
+    entry_features: dict[str, float] | None = None
 
 
 _REGIME_SCORE = {
