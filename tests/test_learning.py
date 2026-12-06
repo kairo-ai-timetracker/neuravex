@@ -121,6 +121,31 @@ class TestLearnedRulesInProduction(unittest.TestCase):
         self.assertEqual((rules["stop_atr_multiple"], rules["entry_model_threshold"]), (4.0, 0.45))
         self.assertEqual(tasks._agent_rules(self.session, self.account, "stocks", False), STARTING_RULES["stocks"])
 
+    def test_full_learning_tests_every_rule_in_turn(self):
+        import contextlib
+
+        from trading_engine.learning.tuner import PARAMETERS, LearningOutcome
+
+        self.session.add(m.AccountSettings(account_id=self.account.id, symbols=[], paper_trading_enabled=True,
+                                           paper_starting_balance=1000.0, paper_balances={}))
+        self.session.flush()
+        seen = []
+
+        async def fake_learn(*, params, next_parameter, **_):
+            seen.append(next_parameter)
+            return LearningOutcome(params={**params, "round": next_parameter}, model=None, model_threshold=None,
+                                   next_parameter=next_parameter + 1,
+                                   events=[("rules_kept", f"r{next_parameter}", {}), ("trade_model", "m", {})])
+
+        with mock.patch.object(tasks, "get_session", lambda: contextlib.nullcontext(self.session)), \
+                mock.patch.object(tasks, "learn", fake_learn):
+            tasks.run_full_learning()
+        self.assertEqual(seen, list(range(len(PARAMETERS))))
+        row = self.session.get(m.LearnedSettings, str(self.account.id))
+        self.assertEqual((row.params["round"], row.next_parameter), (len(PARAMETERS) - 1, len(PARAMETERS)))
+        kinds = [e.kind for e in self.session.query(m.LearningEvent).all()]
+        self.assertEqual((kinds.count("rules_kept"), kinds.count("trade_model")), (len(PARAMETERS), 1))
+
     def test_status_report_for_the_logs(self):
         self.session.add(m.AccountSettings(account_id=self.account.id, symbols=[], paper_trading_enabled=True,
                                            paper_starting_balance=1000.0, paper_balances={"USDC": 900.0, "V": 0.5}))

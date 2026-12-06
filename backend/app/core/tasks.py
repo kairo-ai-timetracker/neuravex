@@ -12,7 +12,7 @@ from backend.app.models import models as m
 from backend.app.api.portfolios import CRYPTO, market_of
 from trading_engine.execution.market_universe import symbols_for
 from trading_engine.learning.trade_model import Trade
-from trading_engine.learning.tuner import STARTING_RULES, describe, learn
+from trading_engine.learning.tuner import PARAMETERS, STARTING_RULES, describe, learn
 from trading_engine.execution.yahoo_market_data import YahooMarketData, us_market_is_open
 from trading_engine.execution.route_costs import ROUND_TRIP_COST, slippage_bps_by_symbol
 from trading_engine.agent import AgentConfig, NeuravexAgent, PlannedOrder
@@ -809,11 +809,15 @@ def log_status_report() -> str:
 
 
 @celery_app.task(name="backend.app.core.tasks.run_nightly_learning")
-def run_nightly_learning() -> str:
+def run_nightly_learning(rounds: int = 1) -> str:
     """Once a night, per simulation account: replay the past year with the
     current rules and a few variants, keep what clearly worked better on the
     most recent part, and (re)train the trade model. See
-    trading_engine/learning/tuner.py."""
+    trading_engine/learning/tuner.py.
+
+    `rounds` > 1 tests that many rules one after the other (each building on
+    the previous result) instead of one per night — run_full_learning uses it
+    to go through every rule at once. The same strict check applies to each."""
     ensure_learning_tables()
     with get_session() as session:
         account_ids = [str(a.id) for a in session.query(m.Account).all()]
@@ -824,12 +828,19 @@ def run_nightly_learning() -> str:
                 inputs = _learning_inputs(session, session.get(m.Account, account_id))
             if inputs is None:
                 continue
-            outcome = asyncio.run(learn(
-                market=inputs["market"], symbols=inputs["symbols"], params=inputs["params"],
-                next_parameter=inputs["next_parameter"], now=now, live_trades=inputs["own_trades"],
-                equity=inputs["equity"], floor=inputs["floor"], real_costs=inputs["market"] == CRYPTO,
-                weekly_report=now.weekday() == 6,
-            ))
+            params, next_parameter, events = inputs["params"], inputs["next_parameter"], []
+            for round_number in range(rounds):
+                last = round_number == rounds - 1
+                outcome = asyncio.run(learn(
+                    market=inputs["market"], symbols=inputs["symbols"], params=params,
+                    next_parameter=next_parameter, now=now, live_trades=inputs["own_trades"],
+                    equity=inputs["equity"], floor=inputs["floor"], real_costs=inputs["market"] == CRYPTO,
+                    weekly_report=last and now.weekday() == 6,
+                ))
+                params, next_parameter = outcome.params, outcome.next_parameter
+                # The trade model is trained on the final rules only.
+                events += [e for e in outcome.events if last or e[0] != "trade_model"]
+            outcome.events = events
             with get_session() as session:
                 row = session.get(m.LearnedSettings, account_id) or m.LearnedSettings(account_id=account_id)
                 row.params, row.model, row.model_threshold = outcome.params, outcome.model, outcome.model_threshold
@@ -856,3 +867,10 @@ def run_nightly_learning() -> str:
                     message=f"Learning skipped tonight: {type(e).__name__}", details={"error": str(e)[:500]},
                 ))
     return "ok"
+
+
+@celery_app.task(name="backend.app.core.tasks.run_full_learning")
+def run_full_learning() -> str:
+    """On request (not scheduled): test every rule once, back to back — what
+    the nightly learning would otherwise do over len(PARAMETERS) nights."""
+    return run_nightly_learning(rounds=len(PARAMETERS))
