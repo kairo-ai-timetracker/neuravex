@@ -12,7 +12,7 @@ from backend.app.models import models as m
 from backend.app.api.portfolios import CRYPTO, market_of
 from trading_engine.execution.market_universe import symbols_for
 from trading_engine.learning.trade_model import Trade
-from trading_engine.learning.tuner import STARTING_RULES, learn
+from trading_engine.learning.tuner import STARTING_RULES, describe, learn
 from trading_engine.execution.yahoo_market_data import YahooMarketData, us_market_is_open
 from trading_engine.execution.route_costs import ROUND_TRIP_COST, slippage_bps_by_symbol
 from trading_engine.agent import AgentConfig, NeuravexAgent, PlannedOrder
@@ -756,6 +756,58 @@ def _learning_inputs(session, account: m.Account) -> dict | None:
     }
 
 
+def status_lines(session, account: m.Account, now: datetime | None = None) -> list[str]:
+    """A plain-text status of one simulation account, for the worker log: so
+    the bot can be checked from the Railway logs alone, without the app.
+    Amounts are in USD, as stored; the percentages are what the app shows."""
+    now = now or datetime.utcnow()
+    account_settings = _get_or_create_settings(session, account)
+    if not account_settings.paper_trading_enabled:
+        return []
+    market = market_of(account)
+    start = account_settings.paper_starting_balance or 0.0
+    snapshots = session.query(m.PortfolioSnapshot).filter_by(account_id=account.id, is_simulated=True)
+    latest = snapshots.order_by(m.PortfolioSnapshot.taken_at.desc()).first()
+    since = snapshots.order_by(m.PortfolioSnapshot.taken_at).first()
+    equity = latest.equity if latest else start
+    holdings = {a: round(q, 6) for a, q in (account_settings.paper_balances or {}).items() if a != "USDC" and q > 0}
+    closed = session.query(m.RiskEvent).filter(
+        m.RiskEvent.account_id == str(account.id), m.RiskEvent.event_type == "closed_trade_sim",
+    )
+    if since is not None:
+        closed = closed.filter(m.RiskEvent.created_at >= since.taken_at)
+    closed = closed.all()
+    last_day = [r for r in closed if r.created_at >= now - timedelta(days=1)]
+    pnl = sum(float((r.context or {}).get("pnl", 0.0)) for r in closed)
+    learned = session.get(m.LearnedSettings, str(account.id))
+    params = (learned.params if learned else None) or STARTING_RULES.get(market, STARTING_RULES[CRYPTO])
+    lines = [
+        f"[{market}] equity {equity:.2f} USD, start {start:.2f} USD, "
+        f"since start {100 * (equity / start - 1) if start else 0.0:+.2f}%, drawdown {100 * (latest.drawdown if latest else 0.0):.1f}%",
+        f"[{market}] holds {holdings or 'cash only'}; closed trades since start {len(closed)} "
+        f"(result {pnl:+.2f} USD), last 24h {len(last_day)}",
+        f"[{market}] rules: {describe(params)}; trade model {'ON' if learned and learned.model else 'off'}",
+    ]
+    events = (
+        session.query(m.LearningEvent).filter_by(account_id=str(account.id))
+        .order_by(m.LearningEvent.created_at.desc()).limit(4).all()
+    )
+    for event in reversed(events):
+        lines.append(f"[{market}] learned {event.created_at:%Y-%m-%d} {event.kind}: {event.message}")
+    return lines
+
+
+@celery_app.task(name="backend.app.core.tasks.log_status_report")
+def log_status_report() -> str:
+    """Every hour: write status_lines for each simulation account to the log."""
+    ensure_learning_tables()
+    with get_session() as session:
+        for account in session.query(m.Account).all():
+            for line in status_lines(session, account):
+                logger.info("STATUS %s", line)
+    return "ok"
+
+
 @celery_app.task(name="backend.app.core.tasks.run_nightly_learning")
 def run_nightly_learning() -> str:
     """Once a night, per simulation account: replay the past year with the
@@ -792,7 +844,10 @@ def run_nightly_learning() -> str:
                         message=f"This simulation over the last 7 days: {100 * (last / first - 1):+.1f}%.",
                         details={"from": first, "to": last},
                     ))
-            logger.info("Nightly learning for account %s: %s", account_id, [e[0] for e in outcome.events])
+            logger.info("Nightly learning for account %s (%s): %s", account_id, inputs["market"],
+                        [e[0] for e in outcome.events])
+            for kind, message, _ in outcome.events:
+                logger.info("LEARNED [%s] %s: %s", inputs["market"], kind, message)
         except Exception as e:  # noqa: BLE001 — one account's failure must not stop the others
             logger.exception("Nightly learning failed for account %s: %s", account_id, e)
             with get_session() as session:

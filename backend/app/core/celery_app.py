@@ -61,6 +61,11 @@ celery_app.conf.beat_schedule = {
         # Quiet hours: US markets closed, crypto quiet. See trading_engine/learning/tuner.py.
         "schedule": crontab(hour=1, minute=30),
     },
+    "neuravex-status-report": {
+        "task": "backend.app.core.tasks.log_status_report",
+        # Hourly, so the bot can be checked from the logs without the app.
+        "schedule": crontab(minute=5),
+    },
     "neuravex-equity-movement-check": {
         "task": "backend.app.core.tasks.check_equity_movement",
         # Every 2 minutes — frequent enough to catch a fast move without

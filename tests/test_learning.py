@@ -121,6 +121,22 @@ class TestLearnedRulesInProduction(unittest.TestCase):
         self.assertEqual((rules["stop_atr_multiple"], rules["entry_model_threshold"]), (4.0, 0.45))
         self.assertEqual(tasks._agent_rules(self.session, self.account, "stocks", False), STARTING_RULES["stocks"])
 
+    def test_status_report_for_the_logs(self):
+        self.session.add(m.AccountSettings(account_id=self.account.id, symbols=[], paper_trading_enabled=True,
+                                           paper_starting_balance=1000.0, paper_balances={"USDC": 900.0, "V": 0.5}))
+        self.session.add(m.PortfolioSnapshot(account_id=self.account.id, equity=1050.0, cash=900.0, exposure=150.0,
+                                             drawdown=0.01, open_positions=1, market_regime="SIDEWAYS",
+                                             is_simulated=True, taken_at=datetime(2026, 12, 1)))
+        self.session.add(m.RiskEvent(account_id=str(self.account.id), event_type="closed_trade_sim", severity="info",
+                                     message="", context={"pnl": 12.5}, created_at=datetime(2026, 12, 2)))
+        self.session.add(m.LearningEvent(account_id=str(self.account.id), kind="rules_kept", message="Nothing beat it"))
+        self.session.flush()
+        text = "\n".join(tasks.status_lines(self.session, self.account, now=datetime(2026, 12, 2, 12)))
+        self.assertIn("since start +5.00%", text)
+        self.assertIn("'V': 0.5", text)
+        self.assertIn("closed trades since start 1 (result +12.50 USD), last 24h 1", text)
+        self.assertIn("rules_kept: Nothing beat it", text)
+
 
 if __name__ == "__main__":
     unittest.main()
