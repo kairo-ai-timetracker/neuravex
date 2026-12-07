@@ -53,6 +53,33 @@ object CurrencyConverter {
 
     suspend fun usdToEur(usd: Double): Double = usd * getUsdToEurRate()
 
+    /**
+     * The rate for a SIMULATION: fixed at its start, so €10.000 stays
+     * €10.000 until the bot actually trades — only its results move the
+     * euro value, not EUR/USD. Uses the euro amount saved at the reset;
+     * for a simulation reset before this existed (or on another phone) it
+     * takes the start amount at today's rate, rounded to the amount the
+     * user will have typed, and saves that.
+     */
+    suspend fun simulationRate(store: AppConfigStore, accountId: String, startUsd: Double): Double {
+        if (startUsd <= 0) return getUsdToEurRate()
+        store.simulationStart(accountId)?.let { (eur, usd) ->
+            if (kotlin.math.abs(usd - startUsd) < 0.01) return eur / usd
+        }
+        val eur = typedAmount(startUsd * getUsdToEurRate())
+        store.setSimulationStart(accountId, eur, startUsd)
+        return eur / startUsd
+    }
+
+    /** 9941.13 → 10000, 1193 → 1200: the round amount within 3%, if any. */
+    fun typedAmount(eur: Double): Double {
+        for (step in listOf(1000.0, 100.0, 10.0)) {
+            val rounded = kotlin.math.round(eur / step) * step
+            if (rounded > 0 && kotlin.math.abs(rounded - eur) / eur <= 0.03) return rounded
+        }
+        return eur
+    }
+
     private fun httpGet(url: String): String {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {

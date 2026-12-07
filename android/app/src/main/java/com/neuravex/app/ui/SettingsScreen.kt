@@ -140,12 +140,17 @@ fun SettingsScreen(configStore: AppConfigStore, onBack: () -> Unit) {
         // Fetched before the settings response is handled below, so the
         // USD -> EUR conversion of paper_starting_balance/paper_equity has
         // a real rate to use the first time this screen renders them.
-        val rate = CurrencyConverter.getUsdToEurRate()
+        var rate = CurrencyConverter.getUsdToEurRate()
         usdToEurRate = rate
         try {
             val response = api.getSettings(accountId)
             if (response.isSuccessful) {
                 response.body()?.let { s ->
+                    if (s.paper_trading_enabled) {
+                        // Same fixed start-day rate as the Dashboard.
+                        rate = CurrencyConverter.simulationRate(configStore, accountId, s.paper_starting_balance)
+                        usdToEurRate = rate
+                    }
                     venue = s.execution_venue
                     if (venue == "cex") {
                         // NEURAVEX only ever executes through the wallet
@@ -546,6 +551,7 @@ fun SettingsScreen(configStore: AppConfigStore, onBack: () -> Unit) {
                                     val rate = usdToEurRate
                                     val amountUsd = if (rate != null && rate > 0) amountEur / rate else amountEur
                                     persist(AccountSettingsUpdate(paper_starting_balance = amountUsd)) { success, error ->
+                                        if (success) configStore.setSimulationStart(accountId, amountEur, amountUsd)
                                         statusMessage = if (success) "Simulation reset to €%.0f".format(amountEur) else error
                                         if (success) paperEquity = amountEur
                                     }

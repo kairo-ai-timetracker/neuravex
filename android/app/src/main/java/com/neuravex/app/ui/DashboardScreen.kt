@@ -110,6 +110,7 @@ fun DashboardScreen(configStore: AppConfigStore, accountId: String, market: Stri
     // euros. See CurrencyConverter's doc for why a live rate is used
     // instead of a hardcoded one.
     var usdToEurRate by remember { mutableStateOf<Double?>(null) }
+    var simulationStartUsd by remember { mutableStateOf<Double?>(null) }
 
     // Start the background execution/balance-reporting service whenever
     // the dashboard is visible — see TradingExecutionService's own
@@ -141,6 +142,7 @@ fun DashboardScreen(configStore: AppConfigStore, accountId: String, market: Stri
                     settingsResponse.body()?.let {
                         paperTradingEnabled = it.paper_trading_enabled
                         executionVenue = it.execution_venue
+                        simulationStartUsd = it.paper_starting_balance
                     }
                 }
             } catch (e: Exception) {
@@ -149,7 +151,14 @@ fun DashboardScreen(configStore: AppConfigStore, accountId: String, market: Stri
             // Cached internally for 15 minutes, so calling this every 15s
             // poll is cheap — see CurrencyConverter.
             try {
-                usdToEurRate = CurrencyConverter.getUsdToEurRate()
+                // A simulation is shown at the rate of its start day — see
+                // CurrencyConverter.simulationRate.
+                val startUsd = simulationStartUsd
+                usdToEurRate = if (paperTradingEnabled && startUsd != null) {
+                    CurrencyConverter.simulationRate(configStore, accountId, startUsd)
+                } else {
+                    CurrencyConverter.getUsdToEurRate()
+                }
             } catch (e: Exception) {
                 // Keep showing the last known rate rather than blanking it.
             }

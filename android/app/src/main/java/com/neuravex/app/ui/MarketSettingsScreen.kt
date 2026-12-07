@@ -60,6 +60,8 @@ fun MarketSettingsScreen(configStore: AppConfigStore, portfolio: PortfolioOut, o
         try {
             rate = CurrencyConverter.getUsdToEurRate()
             api.getSettings(portfolio.account_id).body()?.let { s ->
+                // Always a simulation: shown at its start-day rate.
+                rate = CurrencyConverter.simulationRate(configStore, portfolio.account_id, s.paper_starting_balance)
                 selected = s.symbols.toSet()
                 stopText = s.min_balance_floor?.let { "%.0f".format(it * rate) } ?: ""
                 startText = "%.0f".format(s.paper_starting_balance * rate)
@@ -136,7 +138,20 @@ fun MarketSettingsScreen(configStore: AppConfigStore, portfolio: PortfolioOut, o
             confirmButton = {
                 TextButton(onClick = {
                     pendingReset = null
-                    save(AccountSettingsUpdate(paper_starting_balance = amount / rate), "Simulation reset to €%.0f".format(amount))
+                    // A new start gets today's rate, fixed from then on.
+                    scope.launch {
+                        val usd = amount / CurrencyConverter.getUsdToEurRate()
+                        status = try {
+                            val response = api.updateSettings(portfolio.account_id, AccountSettingsUpdate(paper_starting_balance = usd))
+                            if (response.isSuccessful) {
+                                configStore.setSimulationStart(portfolio.account_id, amount, usd)
+                                rate = amount / usd
+                                "Simulation reset to €%.0f".format(amount)
+                            } else "Could not save (HTTP ${response.code()})"
+                        } catch (e: Exception) {
+                            "Could not save — check your connection"
+                        }
+                    }
                 }) { Text("Reset") }
             },
             dismissButton = { TextButton(onClick = { pendingReset = null }) { Text("Cancel") } },

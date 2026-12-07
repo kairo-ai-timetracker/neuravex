@@ -100,6 +100,23 @@ class AppConfigStore(context: Context) {
         get() = prefs.getInt(KEY_CUSTOM_DECIMALS, 18)
         private set(value) = prefs.edit().putInt(KEY_CUSTOM_DECIMALS, value).apply()
 
+    /**
+     * The euro amount a simulation was started with, next to the USD
+     * amount the backend stores for it ("eur|usd"). The simulation's euro
+     * value is shown at the rate of its start day, so a moving EUR/USD
+     * rate doesn't change a balance the bot never touched.
+     */
+    fun simulationStart(accountId: String): Pair<Double, Double>? {
+        val parts = prefs.getString("sim_start_$accountId", null)?.split("|") ?: return null
+        val eur = parts.getOrNull(0)?.toDoubleOrNull() ?: return null
+        val usd = parts.getOrNull(1)?.toDoubleOrNull() ?: return null
+        return eur to usd
+    }
+
+    fun setSimulationStart(accountId: String, eur: Double, usd: Double) {
+        prefs.edit().putString("sim_start_$accountId", "$eur|$usd").apply()
+    }
+
     fun setCustomToken(symbol: String, address: String, decimals: Int) {
         customTokenSymbol = symbol
         customTokenAddress = address
