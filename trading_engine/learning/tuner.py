@@ -149,10 +149,16 @@ def learn_trade_model(run: RunScore, validation_start: datetime, live_trades: li
     check = apply_filter(model, validation, chosen.threshold)
     details.update(threshold=chosen.threshold, kept=check.kept, pnl_all=round(check.pnl_all, 2),
                    pnl_kept=round(check.pnl_kept, 2))
-    if check.gain <= 0 or check.kept < 0.4 * check.total:
+    if check.gain <= 0:
         return None, None, (
             f"Trade model: learned a pattern, but on the last {VALIDATION_DAYS} days it would not have helped "
             f"({check.pnl_kept:+.0f} instead of {check.pnl_all:+.0f}) — not used"
+        ), details
+    if check.kept < 0.4 * check.total:
+        return None, None, (
+            f"Trade model: on the last {VALIDATION_DAYS} days it would have turned {check.pnl_all:+.0f} into "
+            f"{check.pnl_kept:+.0f}, but by skipping {check.total - check.kept} of {check.total} trades — "
+            f"too many to trust yet — not used"
         ), details
     return model, chosen.threshold, (
         f"Trade model: on the last {VALIDATION_DAYS} days it would have skipped {check.total - check.kept} of "
@@ -193,8 +199,16 @@ async def learn(
                       "validation": round(t.validation_return, 2), "drawdown": round(t.validation_drawdown, 2)}
                      for t in tried],
     }
+    def why_not(t: RunScore) -> str:
+        """Why a variant that did better recently was still not adopted."""
+        if t in winners or t.validation_return < current.validation_return + MIN_IMPROVEMENT:
+            return ""
+        if t.train_return < current.train_return:
+            return f" (but worse before: {t.train_return:+.1f}% vs {current.train_return:+.1f}%)"
+        return f" (but deeper drop: {t.validation_drawdown:.1f}% vs {current.validation_drawdown:.1f}%)"
+
     tried_text = "; ".join(
-        f"{t.params[name]}: {t.validation_return:+.1f}%" for t in tried
+        f"{t.params[name]}: {t.validation_return:+.1f}%{why_not(t)}" for t in tried
     ) or "no other values"
     if chosen is current:
         events.append(("rules_kept", (

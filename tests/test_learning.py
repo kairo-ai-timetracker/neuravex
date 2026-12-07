@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -44,6 +45,18 @@ class TestTradeModel(unittest.TestCase):
         self.assertIsNone(choose_threshold(train(trades), trades))
 
 
+class TestStressTest(unittest.TestCase):
+    def test_summary_compares_with_holding(self):
+        from trading_engine.learning.stress import CRASHES, CrashResult, summary
+
+        self.assertEqual(set(CRASHES), {"crypto", "stocks", "metals"})
+        text = summary([CrashResult("Covid crash 2020", -5.4, 11.5, 6.1, 7, 15),
+                        CrashResult("Old crash", -1.0, 2.0, None, 0, 1)])
+        self.assertIn("Covid crash 2020: bot -5.4% (deepest drop 11.5%, 7 trades), just holding +6.1%", text)
+        self.assertIn("just holding n/a", text)
+        self.assertIn("no data", summary([]))
+
+
 class TestTuner(unittest.TestCase):
     def test_variants_change_one_rule(self):
         stops = [v["stop_atr_multiple"] for v in variants(STARTING_RULES["crypto"], "stop_atr_multiple")]
@@ -65,6 +78,26 @@ class TestTuner(unittest.TestCase):
         self.assertAlmostEqual(run.train_return, 10.0)
         self.assertAlmostEqual(run.validation_return, 10.0)
         self.assertAlmostEqual(run.validation_drawdown, 10.0)
+
+    def test_rejected_variant_says_why(self):
+        import contextlib
+
+        from trading_engine.learning import tuner
+
+        scores = iter([RunScore({}, 5.0, -1.7, 4.0, []), RunScore({}, 3.0, 1.3, 4.0, []),
+                       RunScore({}, 5.0, -2.0, 4.0, [])])
+
+        async def fake_run(*_a, **_k):
+            return {}
+
+        with mock.patch.object(tuner, "replay", fake_run), mock.patch.object(tuner, "score", lambda params, *a: dataclasses.replace(next(scores), params=params)), \
+                contextlib.suppress(StopIteration):
+            outcome = asyncio.run(tuner.learn(
+                market="stocks", symbols=[], params=STARTING_RULES["stocks"], next_parameter=0,
+                now=datetime(2026, 12, 7), live_trades=[], equity=1000, floor=None,
+            ))
+        self.assertEqual(outcome.events[0][0], "rules_kept")
+        self.assertIn("2.0: +1.3% (but worse before: +3.0% vs +5.0%)", outcome.events[0][1])
 
     def test_trade_model_needs_enough_trades(self):
         split = datetime(2026, 6, 1)
@@ -138,13 +171,15 @@ class TestLearnedRulesInProduction(unittest.TestCase):
                                    events=[("rules_kept", f"r{next_parameter}", {}), ("trade_model", "m", {})])
 
         with mock.patch.object(tasks, "get_session", lambda: contextlib.nullcontext(self.session)), \
-                mock.patch.object(tasks, "learn", fake_learn):
+                mock.patch.object(tasks, "learn", fake_learn), \
+                mock.patch.object(tasks, "stress_test", mock.AsyncMock(return_value=[])):
             tasks.run_full_learning()
         self.assertEqual(seen, list(range(len(PARAMETERS))))
         row = self.session.get(m.LearnedSettings, str(self.account.id))
         self.assertEqual((row.params["round"], row.next_parameter), (len(PARAMETERS) - 1, len(PARAMETERS)))
         kinds = [e.kind for e in self.session.query(m.LearningEvent).all()]
         self.assertEqual((kinds.count("rules_kept"), kinds.count("trade_model")), (len(PARAMETERS), 1))
+        self.assertEqual(kinds.count("stress_test"), 1)
 
     def test_status_report_for_the_logs(self):
         self.session.add(m.AccountSettings(account_id=self.account.id, symbols=[], paper_trading_enabled=True,

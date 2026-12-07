@@ -11,6 +11,7 @@ import bisect
 import csv
 import json
 import os
+import sys
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -46,27 +47,35 @@ DEFAULT_SYMBOLS = [
 ]
 BAR = 300  # 5-minute bars
 HOUR = 3600
+DAY = 86_400
 WARMUP_HOURS = 320
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parents[2] / "data" / "replay_cache"
 
 
 # ---------------------------------------------------------------- data ----
 
-def fetch_yahoo_1h(symbol: str, start: int, end: int, cache_dir: Path) -> np.ndarray:
-    """Same row shape as fetch_5m, hourly, from Yahoo (keeps ~2 years of 1h bars)."""
-    cache = cache_dir / f"yahoo-{symbol.replace('/', '-')}_{start}_{end}.json"
+def fetch_yahoo_1h(symbol: str, start: int, end: int, cache_dir: Path, interval: str = "1h") -> np.ndarray:
+    """Same row shape as fetch_5m, from Yahoo: hourly (~2 years kept) or, with
+    interval="1d", daily (decades). Daily bars are stamped at midnight UTC of
+    their day, so a day's candle counts as closed from the next midnight."""
+    daily = interval == "1d"
+    cache = cache_dir / f"yahoo-{symbol.replace('/', '-')}_{start}_{end}{'_1d' if daily else ''}.json"
     if cache.exists():
         return np.array(json.loads(cache.read_text()))
     r = httpx.get(
         f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_ticker(symbol)}",
-        params={"interval": "1h", "period1": start, "period2": end},
+        params={"interval": interval, "period1": max(start, 0), "period2": end},
         headers={"User-Agent": "Mozilla/5.0"}, timeout=30,
     )
+    if r.status_code == 400 and daily:
+        return np.empty((0, 6))  # Yahoo refuses ranges from before the listing (e.g. META in 2008)
     r.raise_for_status()
     result = r.json()["chart"]["result"][0]
+    if "timestamp" not in result:
+        return np.empty((0, 6))
     quote = result["indicators"]["quote"][0]
     data = [
-        [int(t), o, h, l, c, v or 0]
+        [int(t) // DAY * DAY if daily else int(t), o, h, l, c, v or 0]
         for t, o, h, l, c, v in zip(result["timestamp"], quote["open"], quote["high"], quote["low"], quote["close"], quote["volume"])
         if None not in (o, h, l, c)
     ]
@@ -382,14 +391,20 @@ async def replay(args) -> dict:
     end = int(datetime.fromisoformat(args.end).replace(tzinfo=timezone.utc).timestamp()) // BAR * BAR
     cache_dir = Path(getattr(args, "cache_dir", None) or DEFAULT_CACHE_DIR)
     crypto_bar = getattr(args, "crypto_bar", BAR)
-    tf = {"1h": HOUR, "4h": 4 * HOUR}[args.timeframe]
+    tf = {"1h": HOUR, "4h": 4 * HOUR, "1d": DAY}[args.timeframe]
+    daily = tf == DAY
     views = {}
     for sym in args.symbols:
-        fetch, bar_seconds = (fetch_5m, crypto_bar) if args.market == "crypto" else (fetch_yahoo_1h, HOUR)
-        # Markets are open ~40 hours a week, so the same number of candles spans about 3x the time.
-        warmup = WARMUP_HOURS * tf * (1 if args.market == "crypto" else 3)
-        bars = (fetch(sym, start - warmup, end, cache_dir, crypto_bar) if args.market == "crypto"
-                else fetch(sym, start - warmup, end, cache_dir))
+        if args.market == "crypto":
+            bar_seconds = DAY if daily else crypto_bar
+            fetch = lambda s, a, b, c: fetch_5m(s, a, b, c, bar_seconds)  # noqa: E731
+        else:
+            bar_seconds = DAY if daily else HOUR
+            fetch = lambda s, a, b, c: fetch_yahoo_1h(s, a, b, c, "1d" if daily else "1h")  # noqa: E731
+        # Markets are open ~40 hours a week (5 days of 7), so the same number
+        # of candles spans more calendar time.
+        warmup = WARMUP_HOURS * tf * (1 if args.market == "crypto" else (2 if daily else 3))
+        bars = fetch(sym, start - warmup, end, cache_dir)
         if len(bars):
             views[sym] = HourlyView(bars, tf, bar_seconds)
         else:

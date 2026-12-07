@@ -61,6 +61,12 @@ celery_app.conf.beat_schedule = {
         # Quiet hours: US markets closed, crypto quiet. See trading_engine/learning/tuner.py.
         "schedule": crontab(hour=1, minute=30),
     },
+    "neuravex-monthly-stress-test": {
+        "task": "backend.app.core.tasks.run_stress_test",
+        # 1st of the month, after the nightly learning: the current rules
+        # through the old crashes. See trading_engine/learning/stress.py.
+        "schedule": crontab(day_of_month=1, hour=3, minute=0),
+    },
     "neuravex-status-report": {
         "task": "backend.app.core.tasks.log_status_report",
         # Hourly, so the bot can be checked from the logs without the app.

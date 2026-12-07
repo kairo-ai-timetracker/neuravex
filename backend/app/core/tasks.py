@@ -11,6 +11,8 @@ from backend.app.db.sql_data_store import SqlDataStore
 from backend.app.models import models as m
 from backend.app.api.portfolios import CRYPTO, market_of
 from trading_engine.execution.market_universe import symbols_for
+from trading_engine.learning.stress import stress_test
+from trading_engine.learning.stress import summary as stress_summary
 from trading_engine.learning.trade_model import Trade
 from trading_engine.learning.tuner import PARAMETERS, STARTING_RULES, describe, learn
 from trading_engine.execution.yahoo_market_data import YahooMarketData, us_market_is_open
@@ -872,5 +874,37 @@ def run_nightly_learning(rounds: int = 1) -> str:
 @celery_app.task(name="backend.app.core.tasks.run_full_learning")
 def run_full_learning() -> str:
     """On request (not scheduled): test every rule once, back to back — what
-    the nightly learning would otherwise do over len(PARAMETERS) nights."""
-    return run_nightly_learning(rounds=len(PARAMETERS))
+    the nightly learning would otherwise do over len(PARAMETERS) nights —
+    then put the resulting rules through the old crashes."""
+    run_nightly_learning(rounds=len(PARAMETERS))
+    return run_stress_test()
+
+
+@celery_app.task(name="backend.app.core.tasks.run_stress_test")
+def run_stress_test() -> str:
+    """Per simulation account: the current rules through the big crashes of
+    the past (trading_engine/learning/stress.py). Reported only — kept as a
+    learning event and logged; nothing changes."""
+    ensure_learning_tables()
+    with get_session() as session:
+        account_ids = [str(a.id) for a in session.query(m.Account).all()]
+    for account_id in account_ids:
+        try:
+            with get_session() as session:
+                inputs = _learning_inputs(session, session.get(m.Account, account_id))
+            if inputs is None:
+                continue
+            results = asyncio.run(stress_test(
+                market=inputs["market"], symbols=inputs["symbols"], params=inputs["params"],
+                equity=inputs["equity"], floor=inputs["floor"],
+            ))
+            message = stress_summary(results)
+            with get_session() as session:
+                session.add(m.LearningEvent(
+                    account_id=account_id, kind="stress_test", message=message,
+                    details={"rules": inputs["params"], "crashes": [vars(r) for r in results]},
+                ))
+            logger.info("LEARNED [%s] stress_test: %s", inputs["market"], message)
+        except Exception as e:  # noqa: BLE001 — one account's failure must not stop the others
+            logger.exception("Stress test failed for account %s: %s", account_id, e)
+    return "ok"
