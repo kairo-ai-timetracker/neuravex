@@ -394,6 +394,32 @@ def _build_agent_for_account(
     return agent, store, exchange, last_prices
 
 
+def trade_messages(
+    market: str, before: dict[str, float], basis: dict[str, float], after: dict[str, float],
+    prices: dict[str, float],
+) -> list[tuple[str, str]]:
+    """(title, body) per simulated buy or sell between two balance sets."""
+    def price(asset: str) -> float | None:
+        return next((p for sym, p in prices.items() if sym.startswith(f"{asset}/")), None)
+
+    label = f"Neuravex {market}".strip() + " (simulatie)"
+    out = []
+    for asset in sorted(set(before) | set(after)):
+        if asset == "USDC":
+            continue
+        old, new = before.get(asset, 0.0), after.get(asset, 0.0)
+        if new > old * 1.0001 + 1e-12:
+            p = price(asset)
+            value = f" voor ${(new - old) * p:,.0f}" if p else ""
+            out.append((f"{label}: gekocht {asset}", f"De bot kocht {new - old:.6g} {asset}{value}."))
+        elif new < old * 0.9999 - 1e-12:
+            p, cost = price(asset), basis.get(asset)
+            result = f", resultaat {100 * (p / cost - 1):+.1f}%" if p and cost else ""
+            what = "alles" if new <= 1e-12 else f"{old - new:.6g}"
+            out.append((f"{label}: verkocht {asset}", f"De bot verkocht {what} {asset}{result}."))
+    return out
+
+
 def _persist_paper_state(
     store: SqlDataStore, account_id: str, account_settings: m.AccountSettings,
     exchange: PaperExchange, last_prices: dict[str, float],
@@ -402,6 +428,23 @@ def _persist_paper_state(
     to AccountSettings and records a PortfolioSnapshot — the only way any
     simulated fill (buy, sell, take-profit, flatten) becomes permanent."""
     updated_balances = exchange.get_all_balances()
+    # str(): production ids are native uuids, which psycopg2 can't bind (see portfolios.py).
+    account = store.session.get(m.Account, str(account_id))
+    messages = trade_messages(
+        market_of(account) if account else "", account_settings.paper_balances or {},
+        account_settings.paper_positions or {}, updated_balances, last_prices,
+    )
+    if messages:
+        # The phone only polls the account it signed up with (the crypto
+        # portfolio) — metals and stocks alerts go there too.
+        notify_id = str(account_id)
+        if account is not None and market_of(account) != CRYPTO:
+            siblings = store.session.query(m.Account).filter_by(user_id=str(account.user_id)).all()
+            notify_id = next((str(a.id) for a in siblings if market_of(a) == CRYPTO), notify_id)
+        for title, body in messages:
+            # Picked up by the phone (GET /api/notifications/.../pending) and shown as a notification.
+            store.session.add(m.PendingNotification(account_id=notify_id, kind="sim_trade", title=title, body=body))
+            logger.info("TRADE %s — %s", title, body)
     account_settings.paper_balances = updated_balances
     account_settings.paper_positions = exchange.get_cost_basis()
     _save_paper_snapshot(store, account_id, updated_balances, last_prices)

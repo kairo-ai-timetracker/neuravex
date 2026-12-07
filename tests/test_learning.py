@@ -219,6 +219,35 @@ class TestLearnedRulesInProduction(unittest.TestCase):
         self.assertEqual((kinds.count("rules_kept"), kinds.count("trade_model")), (len(PARAMETERS), 1))
         self.assertEqual(kinds.count("stress_test"), 1)
 
+    def test_trade_messages_for_the_phone(self):
+        msgs = tasks.trade_messages("stocks", {"USDC": 1000.0, "V": 2.0}, {"V": 100.0},
+                                    {"USDC": 500.0, "AAPL": 2.5, "V": 0.0}, {"AAPL/USDC": 200.0, "V/USDC": 110.0})
+        self.assertEqual(msgs, [
+            ("Neuravex stocks (simulatie): gekocht AAPL", "De bot kocht 2.5 AAPL voor $500."),
+            ("Neuravex stocks (simulatie): verkocht V", "De bot verkocht alles V, resultaat +10.0%."),
+        ])
+        self.assertEqual(tasks.trade_messages("crypto", {"USDC": 5.0}, {}, {"USDC": 5.0}, {}), [])
+
+    def test_stocks_trade_notifies_the_crypto_account(self):
+        from backend.app.db.sql_data_store import SqlDataStore
+        from trading_engine.execution.paper_exchange import PaperExchange
+
+        crypto = m.Account(user_id="u1", name="default")
+        self.session.add(crypto)
+        self.session.flush()
+        settings = m.AccountSettings(account_id=self.account.id, symbols=[], paper_trading_enabled=True,
+                                     paper_starting_balance=1000.0, paper_balances={"USDC": 1000.0},
+                                     paper_positions={})
+        self.session.add(settings)
+        exchange = PaperExchange(starting_balances={"USDC": 500.0, "AAPL": 2.5})
+        tasks._persist_paper_state(SqlDataStore(self.session, simulated=True), self.account.id, settings,
+                                   exchange, {"AAPL/USDC": 200.0})
+        self.session.flush()
+        notes = self.session.query(m.PendingNotification).filter_by(kind="sim_trade").all()
+        self.assertEqual([(n.account_id, n.title) for n in notes],
+                         [(str(crypto.id), "Neuravex stocks (simulatie): gekocht AAPL")])
+        self.assertEqual(settings.paper_balances["AAPL"], 2.5)
+
     def test_status_report_for_the_logs(self):
         self.session.add(m.AccountSettings(account_id=self.account.id, symbols=[], paper_trading_enabled=True,
                                            paper_starting_balance=1000.0, paper_balances={"USDC": 900.0, "V": 0.5}))
