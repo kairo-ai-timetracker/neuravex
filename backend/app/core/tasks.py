@@ -14,7 +14,7 @@ from trading_engine.execution.market_universe import symbols_for
 from trading_engine.learning.stress import stress_test
 from trading_engine.learning.stress import summary as stress_summary
 from trading_engine.learning.trade_model import Trade
-from trading_engine.learning.tuner import PARAMETERS, STARTING_RULES, describe, learn
+from trading_engine.learning.tuner import PARAMETERS, STARTING_RULES, crash_check, describe, learn
 from trading_engine.execution.yahoo_market_data import YahooMarketData, us_market_is_open
 from trading_engine.execution.route_costs import ROUND_TRIP_COST, slippage_bps_by_symbol
 from trading_engine.agent import AgentConfig, NeuravexAgent, PlannedOrder
@@ -878,6 +878,54 @@ def run_full_learning() -> str:
     then put the resulting rules through the old crashes."""
     run_nightly_learning(rounds=len(PARAMETERS))
     return run_stress_test()
+
+
+@celery_app.task(name="backend.app.core.tasks.recheck_learned_rules")
+def recheck_learned_rules() -> str:
+    """On request: rules learned before the crash check existed are put
+    through it now. Learned rules that did clearly worse in the old crashes
+    than the starting rules go back to the starting rules (kept as a
+    "rules_changed" learning event, so the history stays complete)."""
+    ensure_learning_tables()
+    with get_session() as session:
+        account_ids = [str(a.id) for a in session.query(m.Account).all()]
+    for account_id in account_ids:
+        try:
+            with get_session() as session:
+                inputs = _learning_inputs(session, session.get(m.Account, account_id))
+            if inputs is None:
+                continue
+            starting = dict(STARTING_RULES.get(inputs["market"], STARTING_RULES[CRYPTO]))
+            learned = inputs["params"]
+            if learned == starting:
+                continue
+
+            async def both():
+                kw = dict(market=inputs["market"], symbols=inputs["symbols"], equity=inputs["equity"],
+                          floor=inputs["floor"])
+                return await stress_test(params=starting, **kw), await stress_test(params=learned, **kw)
+
+            base, mine = asyncio.run(both())
+            reason = crash_check(base, mine)
+            if reason is None:
+                message = f"Re-checked the learned rules on old crashes: they hold up — kept. Now: {describe(learned)}."
+                kind = "rules_kept"
+            else:
+                message = (f"Re-checked the learned rules against the starting rules on old crashes — {reason} — "
+                           f"back to the starting rules. Now: {describe(starting)}.")
+                kind = "rules_changed"
+            with get_session() as session:
+                if kind == "rules_changed":
+                    row = session.get(m.LearnedSettings, account_id)
+                    row.params, row.updated_at = starting, datetime.utcnow()
+                session.add(m.LearningEvent(account_id=account_id, kind=kind, message=message,
+                                            details={"learned": learned, "starting": starting,
+                                                     "crashes_learned": [vars(r) for r in mine],
+                                                     "crashes_starting": [vars(r) for r in base]}))
+            logger.info("LEARNED [%s] %s: %s", inputs["market"], kind, message)
+        except Exception as e:  # noqa: BLE001
+            logger.exception("Re-check failed for account %s: %s", account_id, e)
+    return "ok"
 
 
 @celery_app.task(name="backend.app.core.tasks.run_stress_test")

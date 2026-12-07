@@ -99,6 +99,44 @@ class TestTuner(unittest.TestCase):
         self.assertEqual(outcome.events[0][0], "rules_kept")
         self.assertIn("2.0: +1.3% (but worse before: +3.0% vs +5.0%)", outcome.events[0][1])
 
+    def test_crash_check(self):
+        from trading_engine.learning.stress import CrashResult
+        from trading_engine.learning.tuner import crash_check
+
+        old = [CrashResult("A", -0.1, 13.5, -20, 1, 1), CrashResult("B", 8.5, 9.6, -18, 1, 1)]
+        self.assertIsNone(crash_check(old, [CrashResult("A", -0.5, 13.0, 0, 1, 1), CrashResult("B", 8.0, 9.0, 0, 1, 1)]))
+        self.assertIn("worse in old crashes", crash_check(old, [CrashResult("A", -0.8, 13.5, 0, 1, 1),
+                                                                CrashResult("B", -0.8, 10.3, 0, 1, 1)]))
+        self.assertIn("falls deeper", crash_check(old, [CrashResult("A", 0.0, 16.0, 0, 1, 1)]))
+        self.assertIsNone(crash_check(old, [CrashResult("C", -50, 60, 0, 1, 1)]))  # no common crash
+
+    def test_a_winner_that_fails_the_crashes_is_not_adopted(self):
+        import contextlib
+
+        from trading_engine.learning import tuner
+        from trading_engine.learning.stress import CrashResult
+
+        # current, then variants 2.0 (wins recently) and 4.0
+        scores = iter([RunScore({}, 5.0, -2.8, 4.0, []), RunScore({}, 5.0, -1.0, 4.0, []),
+                       RunScore({}, 5.0, -3.0, 4.0, [])])
+
+        async def fake_run(*_a, **_k):
+            return {}
+
+        async def fake_crashes(*, params, **_):
+            return [CrashResult("2022", 8.5 if params["stop_atr_multiple"] == 3.0 else -0.8, 10.0, -18, 1, 1)]
+
+        with mock.patch.object(tuner, "replay", fake_run), \
+                mock.patch.object(tuner, "score", lambda params, *a: dataclasses.replace(next(scores), params=params)), \
+                mock.patch.object(tuner, "stress_test", fake_crashes), contextlib.suppress(StopIteration):
+            outcome = asyncio.run(tuner.learn(
+                market="stocks", symbols=[], params=STARTING_RULES["stocks"], next_parameter=0,
+                now=datetime(2026, 12, 7), live_trades=[], equity=1000, floor=None,
+            ))
+        self.assertEqual(outcome.params["stop_atr_multiple"], 3.0)
+        self.assertEqual(outcome.events[0][0], "rules_kept")
+        self.assertIn("2.0: -1.0% (but worse in old crashes: -0.8% vs +8.5% on average)", outcome.events[0][1])
+
     def test_trade_model_needs_enough_trades(self):
         split = datetime(2026, 6, 1)
         run = RunScore({}, 0, 0, 0, trades=[(split - timedelta(days=1), "X", 1.0, {"a": 1.0})] * 5)

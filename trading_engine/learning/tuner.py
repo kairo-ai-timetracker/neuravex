@@ -6,7 +6,8 @@ night by night), and trains the trade model (trade_model.py) on the trades.
 Nothing changes unless it held up on data it was not chosen on: the year is
 split into a TRAINING part and the last VALIDATION_DAYS. A variant is adopted
 only if it did at least as well on the training part AND clearly better on the
-validation part, without a deeper drop there. The trade model is trained on the
+validation part, without a deeper drop there — and if it also held up in the
+big crashes of the past (stress.py, crash_check). The trade model is trained on the
 training part and only switched on if it would have helped on the validation
 part. Results go into LearningOutcome.events, which the app shows.
 
@@ -21,6 +22,7 @@ from datetime import datetime, timedelta
 import numpy as np
 
 from trading_engine.learning.replay import replay, replay_args
+from trading_engine.learning.stress import CrashResult, stress_test
 from trading_engine.learning.trade_model import Trade, apply_filter, choose_threshold, train
 
 # 1.5 years: Yahoo keeps ~2 years of hourly bars, and the indicators need ~160 days before that.
@@ -30,6 +32,11 @@ VALIDATION_DAYS = 60
 MIN_IMPROVEMENT = 1.0
 # ... and how much deeper its worst drop there may be.
 MAX_EXTRA_DRAWDOWN = 2.0
+# A variant that passed the above must also not do clearly worse in the old
+# crashes (stress.py): on average across them by more than this many points ...
+CRASH_MAX_WORSE = 1.0
+# ... nor fall deeper in its worst crash by more than this.
+CRASH_MAX_EXTRA_DRAWDOWN = 2.0
 MIN_TRAINING_TRADES = 30
 MIN_VALIDATION_TRADES = 8
 LIVE_TRADE_WEIGHT = 2.0
@@ -120,6 +127,24 @@ def better(current: RunScore, other: RunScore) -> bool:
     )
 
 
+def crash_check(current: list[CrashResult], other: list[CrashResult]) -> str | None:
+    """None if `other` held up in the old crashes about as well as `current`;
+    otherwise the reason it did not. Only crashes both have data for count."""
+    mine = {r.name: r for r in current}
+    pairs = [(mine[r.name], r) for r in other if r.name in mine]
+    if not pairs:
+        return None
+    now_avg = sum(a.bot_return for a, _ in pairs) / len(pairs)
+    new_avg = sum(b.bot_return for _, b in pairs) / len(pairs)
+    if new_avg < now_avg - CRASH_MAX_WORSE:
+        return f"worse in old crashes: {new_avg:+.1f}% vs {now_avg:+.1f}% on average"
+    now_drop = max(a.bot_drawdown for a, _ in pairs)
+    new_drop = max(b.bot_drawdown for _, b in pairs)
+    if new_drop > now_drop + CRASH_MAX_EXTRA_DRAWDOWN:
+        return f"falls deeper in old crashes: {new_drop:.1f}% vs {now_drop:.1f}%"
+    return None
+
+
 @dataclass
 class LearningOutcome:
     params: dict
@@ -169,7 +194,7 @@ def learn_trade_model(run: RunScore, validation_start: datetime, live_trades: li
 async def learn(
     *, market: str, symbols: list[str], params: dict, next_parameter: int, now: datetime,
     live_trades: list[Trade], equity: float, floor: float | None, cache_dir: str | None = None,
-    real_costs: bool = False, weekly_report: bool = False,
+    real_costs: bool = False, weekly_report: bool = False, crash_test: bool = True,
 ) -> LearningOutcome:
     end = now.replace(minute=0, second=0, microsecond=0)
     start = end - timedelta(days=HISTORY_DAYS)
@@ -188,7 +213,21 @@ async def learn(
     current = await run(params)
     tried = [await run(v) for v in variants(params, name)]
     winners = [t for t in tried if better(current, t)]
-    chosen = max(winners, key=lambda t: t.validation_return) if winners else current
+    # Best first; the first winner that also holds up in the old crashes is taken.
+    crash_notes: dict[int, str] = {}
+    chosen = current
+    if winners:
+        async def crashes(rules: dict) -> list[CrashResult]:
+            return await stress_test(market=market, symbols=symbols, params=rules, equity=equity,
+                                     floor=floor, cache_dir=cache_dir)
+
+        base = await crashes(params) if crash_test else []
+        for t in sorted(winners, key=lambda t: t.validation_return, reverse=True):
+            reason = crash_check(base, await crashes(t.params)) if crash_test else None
+            if reason is None:
+                chosen = t
+                break
+            crash_notes[id(t)] = reason
     events = []
     summary = {
         "parameter": name,
@@ -201,6 +240,8 @@ async def learn(
     }
     def why_not(t: RunScore) -> str:
         """Why a variant that did better recently was still not adopted."""
+        if id(t) in crash_notes:
+            return f" (but {crash_notes[id(t)]})"
         if t in winners or t.validation_return < current.validation_return + MIN_IMPROVEMENT:
             return ""
         if t.train_return < current.train_return:
