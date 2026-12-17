@@ -16,7 +16,7 @@ from trading_engine.learning.stress import summary as stress_summary
 from trading_engine.learning.trade_model import Trade
 from trading_engine.learning.tuner import PARAMETERS, STARTING_RULES, crash_check, describe, learn
 from trading_engine.execution.yahoo_market_data import YahooMarketData, us_market_is_open
-from trading_engine.execution.route_costs import ROUND_TRIP_COST, slippage_bps_by_symbol
+from trading_engine.execution.route_costs import SIM_ONLY_COST, SIMULATION_COST, slippage_bps_by_symbol
 from trading_engine.agent import AgentConfig, NeuravexAgent, PlannedOrder
 from trading_engine.decision_engine import Decision, ScoreBreakdown
 from trading_engine.execution.exchange_interface import OrderType, Side
@@ -339,8 +339,12 @@ def _build_agent_for_account(
         # the user's list for live use.
         # Only coins with a real swap route: anything else would show
         # simulated results that could never happen on-chain.
-        routable = ROUND_TRIP_COST if market == CRYPTO else symbols_for(market)
+        routable = SIMULATION_COST if market == CRYPTO else symbols_for(market)
         trade_symbols = [sym for sym in (account_settings.symbols or []) if sym in routable]
+        if market == CRYPTO:
+            # The simulation-only coins are always in: the wallet's coin list
+            # in the app can't show or switch them.
+            trade_symbols += [sym for sym in SIM_ONLY_COST if sym not in trade_symbols]
         skipped = sorted(set(account_settings.symbols or []) - set(trade_symbols))
         if skipped:
             logger.info("Account %s SIMULATION: skipping pairs without a route %s", account.id, skipped)
@@ -383,7 +387,7 @@ def _build_agent_for_account(
         dry_run=not account_settings.ai_enabled,
         analysis_log_window_seconds=300,
         supervisor_enabled=True,
-        round_trip_cost_by_symbol=ROUND_TRIP_COST,
+        round_trip_cost_by_symbol=SIMULATION_COST,
         **_agent_rules(session, account, market, bool(account_settings.paper_trading_enabled)),
     )
     agent = NeuravexAgent(
@@ -772,8 +776,10 @@ def _learning_inputs(session, account: m.Account) -> dict | None:
         return None  # learned rules only ever apply to simulation
     market = market_of(account)
     chosen = account_settings.symbols or []
-    allowed = list(ROUND_TRIP_COST) if market == CRYPTO else symbols_for(market)
+    allowed = list(SIMULATION_COST) if market == CRYPTO else symbols_for(market)
     symbols = [s for s in chosen if s in allowed] or allowed
+    if market == CRYPTO:
+        symbols += [s for s in SIM_ONLY_COST if s not in symbols]
     learned = session.get(m.LearnedSettings, str(account.id))
     own_trades = [
         Trade(row.context["features"], float(row.context.get("pnl", 0.0)))

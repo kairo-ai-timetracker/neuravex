@@ -9,12 +9,20 @@ from __future__ import annotations
 METALS = "metals"
 STOCKS = "stocks"
 
-METAL_TICKERS = {"GOLD": "GLD", "SILVER": "SLV", "PLATINUM": "PPLT", "PALLADIUM": "PALL"}
+METAL_TICKERS = {
+    "GOLD": "GLD", "SILVER": "SLV", "PLATINUM": "PPLT", "PALLADIUM": "PALL",
+    # Added December 2026: copper and the gold and silver miners.
+    "COPPER": "CPER", "GOLDMINERS": "GDX", "SILVERMINERS": "SIL",
+}
 STOCK_TICKERS = {
     ticker: ticker
     for ticker in (
         "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "AVGO",
         "JPM", "V", "JNJ", "WMT", "XOM", "KO", "PG",
+        # Added December 2026: more large companies and five sector funds.
+        "UNH", "HD", "MA", "COST", "PEP", "MRK", "ABBV", "LLY", "CVX", "ORCL", "CSCO", "MCD", "NFLX", "AMD",
+        "CRM", "ADBE", "TMO", "ABT", "DIS", "NKE", "IBM", "GE", "CAT", "QCOM", "TXN", "VZ", "PFE", "LMT",
+        "XLE", "XLV", "XLU", "XLP", "XLI",
     )
 }
 TICKERS_BY_MARKET = {METALS: METAL_TICKERS, STOCKS: STOCK_TICKERS}

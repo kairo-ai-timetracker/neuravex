@@ -23,7 +23,7 @@ import numpy as np
 
 
 from trading_engine.execution.market_universe import symbols_for, yahoo_ticker
-from trading_engine.execution.route_costs import ROUND_TRIP_COST, slippage_bps_by_symbol
+from trading_engine.execution.route_costs import SIMULATION_COST, slippage_bps_by_symbol
 from trading_engine.supervisor import ClosedTrade as SupervisorTrade
 from trading_engine.agent import AgentConfig, NeuravexAgent  # noqa: E402
 from trading_engine.decision_engine import Decision, ScoreBreakdown  # noqa: E402
@@ -429,7 +429,7 @@ async def replay(args) -> dict:
         timeframe_aware_regime=not args.legacy_regime,
         supervisor_enabled=args.supervisor,
         signal_exit_ema=args.exit_ema,
-        round_trip_cost_by_symbol=ROUND_TRIP_COST if args.real_costs else None,
+        round_trip_cost_by_symbol=SIMULATION_COST if args.real_costs else None,
         entry_trend_ema=args.trend_ema, entry_min_breadth=args.breadth, stop_atr_multiple=args.stop_atr,
     )
     for name, value in (getattr(args, "agent_overrides", None) or {}).items():
