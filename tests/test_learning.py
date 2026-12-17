@@ -71,6 +71,11 @@ class TestTuner(unittest.TestCase):
         self.assertFalse(better(current, RunScore({}, 6.0, 2.5, 4.0, [])))  # not clearly better
         self.assertFalse(better(current, RunScore({}, 6.0, 9.0, 7.0, [])))  # deeper drop
 
+    def test_a_win_from_one_lucky_half_is_not_enough(self):
+        current = RunScore({}, 5.0, 2.0, 4.0, [], validation_halves=(1.0, 1.0))
+        self.assertTrue(better(current, RunScore({}, 5.0, 3.5, 4.0, [], validation_halves=(1.5, 2.0))))
+        self.assertFalse(better(current, RunScore({}, 5.0, 3.5, 4.0, [], validation_halves=(-1.0, 4.5))))
+
     def test_score_splits_the_curve(self):
         start = datetime(2026, 1, 1)
         curve = [((start + timedelta(days=d)).isoformat(), e) for d, e in [(0, 100), (10, 110), (20, 99), (30, 121)]]

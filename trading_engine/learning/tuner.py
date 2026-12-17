@@ -37,6 +37,10 @@ MAX_EXTRA_DRAWDOWN = 2.0
 CRASH_MAX_WORSE = 1.0
 # ... nor fall deeper in its worst crash by more than this.
 CRASH_MAX_EXTRA_DRAWDOWN = 2.0
+# A winner may not be worse than the current rules in either half of the
+# validation part by more than this: one lucky stretch is not enough
+# (a single validation window is weak evidence, see learning_journal 2026-12-17).
+HALF_TOLERANCE = 0.25
 MIN_TRAINING_TRADES = 30
 MIN_VALIDATION_TRADES = 8
 LIVE_TRADE_WEIGHT = 2.0
@@ -96,6 +100,8 @@ class RunScore:
     validation_drawdown: float
     trades: list[tuple[datetime, str, float, dict | None]]
     hold_validation: float | None = None
+    # Return in the first and second half of the validation part.
+    validation_halves: tuple[float, float] | None = None
 
 
 def _as_datetime(value) -> datetime:
@@ -109,6 +115,7 @@ def score(params: dict, result: dict, validation_start: datetime) -> RunScore:
     at_split = curve[split][1]
     validation = np.array([e for _, e in curve[split:]])
     peak = np.maximum.accumulate(validation)
+    middle = validation[len(validation) // 2]
     return RunScore(
         params=params,
         train_return=100 * (at_split / start_equity - 1),
@@ -116,6 +123,7 @@ def score(params: dict, result: dict, validation_start: datetime) -> RunScore:
         validation_drawdown=100 * float(((peak - validation) / peak).max()),
         trades=result["trades"],
         hold_validation=result.get("buy_hold_from_pct"),
+        validation_halves=(100 * (middle / at_split - 1), 100 * (validation[-1] / middle - 1)),
     )
 
 
@@ -124,7 +132,14 @@ def better(current: RunScore, other: RunScore) -> bool:
         other.train_return >= current.train_return
         and other.validation_return >= current.validation_return + MIN_IMPROVEMENT
         and other.validation_drawdown <= current.validation_drawdown + MAX_EXTRA_DRAWDOWN
+        and not worse_in_a_half(current, other)
     )
+
+
+def worse_in_a_half(current: RunScore, other: RunScore) -> bool:
+    if current.validation_halves is None or other.validation_halves is None:
+        return False
+    return any(o < c - HALF_TOLERANCE for c, o in zip(current.validation_halves, other.validation_halves))
 
 
 def crash_check(current: list[CrashResult], other: list[CrashResult]) -> str | None:
@@ -244,6 +259,8 @@ async def learn(
             return f" (but {crash_notes[id(t)]})"
         if t in winners or t.validation_return < current.validation_return + MIN_IMPROVEMENT:
             return ""
+        if worse_in_a_half(current, t):
+            return " (but only better in one half of the last %d days)" % VALIDATION_DAYS
         if t.train_return < current.train_return:
             return f" (but worse before: {t.train_return:+.1f}% vs {current.train_return:+.1f}%)"
         return f" (but deeper drop: {t.validation_drawdown:.1f}% vs {current.validation_drawdown:.1f}%)"
