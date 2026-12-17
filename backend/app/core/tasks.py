@@ -321,6 +321,7 @@ def _build_agent_for_account(
         # breaker or the close-all button.
         price_symbols = list(dict.fromkeys([
             *(sym for sym in (account_settings.symbols or []) if sym.endswith("/USDC")),
+            *(SIM_ONLY_COST if market == CRYPTO else ()),
             *(f"{asset}/USDC" for asset, qty in starting_balances.items() if asset != "USDC" and qty > 0),
         ]))
         exchange, last_prices = asyncio.run(
