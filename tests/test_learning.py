@@ -233,6 +233,13 @@ class TestLearnedRulesInProduction(unittest.TestCase):
         ])
         self.assertEqual(tasks.trade_messages("crypto", {"USDC": 5.0}, {}, {"USDC": 5.0}, {}), [])
 
+    def test_short_trade_message(self):
+        from backend.app.core.tasks import trade_messages
+        (title, body), = trade_messages("crypto", {"USDC": 1000.0}, {}, {"USDC": 0.0, "SOLDOWN": 0.0001},
+                                        {"SOLDOWN/USDC": 10_000_000.0})
+        self.assertIn("gekocht short SOL", title)
+        self.assertEqual(body, "De bot ging short op SOL voor $1,000.")
+
     def test_stocks_trade_notifies_the_crypto_account(self):
         from backend.app.db.sql_data_store import SqlDataStore
         from trading_engine.execution.paper_exchange import PaperExchange

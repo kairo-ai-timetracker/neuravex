@@ -433,12 +433,16 @@ def trade_messages(
             p = price(asset)
             value = f" voor ${(new - old) * p:,.0f}" if p else ""
             name = display_name(asset)
-            out.append((f"{label}: gekocht {name}", f"De bot kocht {new - old:.6g} {name}{value}."))
+            if name != asset:  # a short: its quantity in the inverse instrument means nothing to the user
+                body = f"De bot ging short op {name.removeprefix('short ')}{value}."
+            else:
+                body = f"De bot kocht {new - old:.6g} {name}{value}."
+            out.append((f"{label}: gekocht {name}", body))
         elif new < old * 0.9999 - 1e-12:
             p, cost = price(asset), basis.get(asset)
             result = f", resultaat {100 * (p / cost - 1):+.1f}%" if p and cost else ""
-            what = "alles" if new <= 1e-12 else f"{old - new:.6g}"
             name = display_name(asset)
+            what = "alles" if new <= 1e-12 or name != asset else f"{old - new:.6g}"
             out.append((f"{label}: verkocht {name}", f"De bot verkocht {what} {name}{result}."))
     return out
 
