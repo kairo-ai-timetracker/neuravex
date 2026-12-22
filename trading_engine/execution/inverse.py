@@ -20,7 +20,7 @@ from trading_engine.execution.exchange_interface import Candle
 SUFFIX = "DOWN"
 # Markets whose simulation may go short. Only switched on for a market after
 # the replays and the old crashes showed it helps (see learning_journal).
-SHORT_MARKETS: set[str] = set()
+SHORT_MARKETS: set[str] = {"crypto"}  # the user's choice, 2026-12-22, after the replays
 SCALE = 1_000_000.0
 
 
