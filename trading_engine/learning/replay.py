@@ -23,6 +23,7 @@ import numpy as np
 
 
 from trading_engine.execution.market_universe import symbols_for, yahoo_ticker
+from trading_engine.execution.inverse import invert_rows, is_inverse, underlying
 from trading_engine.execution.route_costs import SIMULATION_COST, slippage_bps_by_symbol
 from trading_engine.supervisor import ClosedTrade as SupervisorTrade
 from trading_engine.agent import AgentConfig, NeuravexAgent  # noqa: E402
@@ -404,7 +405,9 @@ async def replay(args) -> dict:
         # Markets are open ~40 hours a week (5 days of 7), so the same number
         # of candles spans more calendar time.
         warmup = WARMUP_HOURS * tf * (1 if args.market == "crypto" else (2 if daily else 3))
-        bars = fetch(sym, start - warmup, end, cache_dir)
+        bars = fetch(underlying(sym) if is_inverse(sym) else sym, start - warmup, end, cache_dir)
+        if is_inverse(sym):
+            bars = invert_rows(bars)
         if len(bars):
             views[sym] = HourlyView(bars, tf, bar_seconds)
         else:

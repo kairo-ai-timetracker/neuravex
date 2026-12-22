@@ -15,6 +15,7 @@ from trading_engine.learning.stress import stress_test
 from trading_engine.learning.stress import summary as stress_summary
 from trading_engine.learning.trade_model import Trade
 from trading_engine.learning.tuner import PARAMETERS, STARTING_RULES, crash_check, describe, learn
+from trading_engine.execution.inverse import SHORT_MARKETS, InverseAwareMarketData, display_name, with_inverse
 from trading_engine.execution.yahoo_market_data import YahooMarketData, us_market_is_open
 from trading_engine.execution.route_costs import SIM_ONLY_COST, SIMULATION_COST, slippage_bps_by_symbol
 from trading_engine.agent import AgentConfig, NeuravexAgent, PlannedOrder
@@ -157,7 +158,7 @@ async def _build_paper_exchange(
     # sequentially), so the default was tight enough to occasionally
     # flag a price fetched earlier in the same tick as "stale" by the
     # time a later symbol's trade tried to execute against it.
-    market_data = market_data or PublicMarketDataExchange()
+    market_data = InverseAwareMarketData(market_data or PublicMarketDataExchange())
     paper = PaperExchange(
         starting_balances=starting_balances, max_price_age_seconds=180,
         slippage_bps_by_symbol=slippage_bps_by_symbol(),
@@ -322,6 +323,7 @@ def _build_agent_for_account(
         price_symbols = list(dict.fromkeys([
             *(sym for sym in (account_settings.symbols or []) if sym.endswith("/USDC")),
             *(SIM_ONLY_COST if market == CRYPTO else ()),
+            *(_shorts(market, account_settings.symbols or [])),
             *(f"{asset}/USDC" for asset, qty in starting_balances.items() if asset != "USDC" and qty > 0),
         ]))
         exchange, last_prices = asyncio.run(
@@ -346,6 +348,8 @@ def _build_agent_for_account(
             # The simulation-only coins are always in: the wallet's coin list
             # in the app can't show or switch them.
             trade_symbols += [sym for sym in SIM_ONLY_COST if sym not in trade_symbols]
+        if market in SHORT_MARKETS:
+            trade_symbols = with_inverse(trade_symbols)
         skipped = sorted(set(account_settings.symbols or []) - set(trade_symbols))
         if skipped:
             logger.info("Account %s SIMULATION: skipping pairs without a route %s", account.id, skipped)
@@ -389,6 +393,8 @@ def _build_agent_for_account(
         analysis_log_window_seconds=300,
         supervisor_enabled=True,
         round_trip_cost_by_symbol=SIMULATION_COST,
+        # Learning trades: simulation only (the user's choice, 2026-12-22).
+        exploration_risk_fraction=0.25 if account_settings.paper_trading_enabled else None,
         **_agent_rules(session, account, market, bool(account_settings.paper_trading_enabled)),
     )
     agent = NeuravexAgent(
@@ -397,6 +403,16 @@ def _build_agent_for_account(
         strategy_performance=_compute_strategy_performance(session) if market == CRYPTO else {},
     )
     return agent, store, exchange, last_prices
+
+
+def _shorts(market: str, chosen: list[str]) -> list[str]:
+    """The short instruments a simulation trades, if its market may go short."""
+    if market not in SHORT_MARKETS:
+        return []
+    base = [s for s in chosen if s.endswith("/USDC")]
+    if market == CRYPTO:
+        base += list(SIM_ONLY_COST)
+    return [s for s in with_inverse(base) if s not in base]
 
 
 def trade_messages(
@@ -416,12 +432,14 @@ def trade_messages(
         if new > old * 1.0001 + 1e-12:
             p = price(asset)
             value = f" voor ${(new - old) * p:,.0f}" if p else ""
-            out.append((f"{label}: gekocht {asset}", f"De bot kocht {new - old:.6g} {asset}{value}."))
+            name = display_name(asset)
+            out.append((f"{label}: gekocht {name}", f"De bot kocht {new - old:.6g} {name}{value}."))
         elif new < old * 0.9999 - 1e-12:
             p, cost = price(asset), basis.get(asset)
             result = f", resultaat {100 * (p / cost - 1):+.1f}%" if p and cost else ""
             what = "alles" if new <= 1e-12 else f"{old - new:.6g}"
-            out.append((f"{label}: verkocht {asset}", f"De bot verkocht {what} {asset}{result}."))
+            name = display_name(asset)
+            out.append((f"{label}: verkocht {name}", f"De bot verkocht {what} {name}{result}."))
     return out
 
 
@@ -781,6 +799,8 @@ def _learning_inputs(session, account: m.Account) -> dict | None:
     symbols = [s for s in chosen if s in allowed] or allowed
     if market == CRYPTO:
         symbols += [s for s in SIM_ONLY_COST if s not in symbols]
+    if market in SHORT_MARKETS:
+        symbols = with_inverse(symbols)
     learned = session.get(m.LearnedSettings, str(account.id))
     own_trades = [
         Trade(row.context["features"], float(row.context.get("pnl", 0.0)))

@@ -72,6 +72,18 @@ class TestEntryFilters(unittest.TestCase):
         reasons = " ".join(decide({"X/USDC": 1, "Y/USDC": 1}, entry_trend_ema=200, entry_min_breadth=0.5).reasons_against)
         self.assertNotIn("EMA200", reasons)
 
+    def test_learning_trade_goes_ahead_small_when_only_the_trend_holds_it_back(self):
+        decision = decide({"X/USDC": -1}, entry_trend_ema=200, exploration_risk_fraction=0.25)
+        self.assertIn("below its EMA200", " ".join(decision.reasons_against))
+        self.assertIn("Learning trade", " ".join(decision.reasons_for))
+        self.assertIn("Would", " ".join(decision.reasons_for))
+
+    def test_shorts_count_their_own_breadth(self):
+        # The plain coins are weak, so their shorts are strong: a short is not held back.
+        reasons = " ".join(decide({"XDOWN/USDC": 1, "YDOWN/USDC": 1, "Y/USDC": -1, "Z/USDC": -1},
+                                  entry_trend_ema=200, entry_min_breadth=0.5).reasons_against)
+        self.assertNotIn("of this market", reasons)
+
     def test_stop_distance_follows_the_multiple(self):
         closes = np.linspace(100, 110, 50)
         narrow = atr_stop_price(110.0, closes + 1, closes - 1, closes)

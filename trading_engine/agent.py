@@ -14,6 +14,7 @@ import numpy as np
 
 from trading_engine.decision_engine import Decision, ScoreBreakdown, score_signals
 from trading_engine.execution.exchange_interface import Exchange, OrderType, Side
+from trading_engine.execution.inverse import inverse_of, is_inverse, underlying
 from trading_engine.execution.live_guard import assert_live_order_allowed
 from trading_engine.learning.features import entry_features
 from trading_engine.learning.trade_model import win_probability
@@ -160,6 +161,10 @@ class AgentConfig:
     # it. Too little history counts as "not above". Exits are never filtered.
     entry_trend_ema: int | None = None
     entry_min_breadth: float | None = None
+    # Learning trades (simulation): when a buy signal is held back ONLY by the
+    # trend or breadth filter, buy anyway at this fraction of the normal risk,
+    # so the bot keeps trading and gathering trades to learn from.
+    exploration_risk_fraction: float | None = None
     # Stop distance in ATRs, used for both sizing and the stop itself.
     stop_atr_multiple: float = 1.5
     # Learned from closed trades (trading_engine/learning/trade_model.py):
@@ -194,7 +199,7 @@ class NeuravexAgent:
         self._quiet_symbols: set[str] = set()
         self._verdict = SupervisorVerdict()
         # Share of symbols above entry_trend_ema, worked out once per tick.
-        self._breadth: float | None = None
+        self._breadth: dict[bool, float] = {}
 
     async def run_tick(self) -> list[Decision]:
         decisions: list[Decision] = []
@@ -241,7 +246,7 @@ class NeuravexAgent:
             return decisions
 
         self._verdict = self._load_supervisor_verdict()
-        self._breadth = None
+        self._breadth = {}
         for symbol in self.config.symbols:
             try:
                 decision = await self._process_symbol(symbol, state)
@@ -396,6 +401,7 @@ class NeuravexAgent:
             )
             return await self._close_position(symbol, held_quantity, decision, state)
 
+        exploration = False
         if direction == "LONG":
             if len(decision.contributing_signals) < self.config.min_agreeing_strategies:
                 decision.action = "NO_TRADE"
@@ -411,20 +417,34 @@ class NeuravexAgent:
                     f"{', '.join(self.config.entry_regimes)}"
                 )
                 return decision
+            opposite = underlying(symbol) if is_inverse(symbol) else inverse_of(symbol)
+            if opposite in state.open_positions:
+                decision.action = "NO_TRADE"
+                decision.reasons_against.append(f"Already holds the opposite position ({opposite})")
+                return decision
+            # A filter that holds the entry back; with learning trades on, the
+            # entry goes ahead at a fraction of the normal size instead.
+            held_back = None
             trend_ema = self.config.entry_trend_ema
             if trend_ema is not None and not _above_ema(data.close, trend_ema):
-                decision.action = "NO_TRADE"
-                decision.reasons_against.append(f"Price is below its EMA{trend_ema} — no new positions against the trend")
-                return decision
+                held_back = f"Price is below its EMA{trend_ema} — no new positions against the trend"
             min_breadth = self.config.entry_min_breadth
-            if min_breadth is not None and trend_ema is not None:
-                breadth = await self._market_breadth(trend_ema)
+            if held_back is None and min_breadth is not None and trend_ema is not None:
+                breadth = await self._market_breadth(trend_ema, is_inverse(symbol))
                 if breadth < min_breadth:
-                    decision.action = "NO_TRADE"
-                    decision.reasons_against.append(
+                    held_back = (
                         f"Only {breadth:.0%} of this market is above its EMA{trend_ema} — entries need {min_breadth:.0%}"
                     )
+            if held_back is not None:
+                if self.config.exploration_risk_fraction is None:
+                    decision.action = "NO_TRADE"
+                    decision.reasons_against.append(held_back)
                     return decision
+                exploration = True
+                decision.reasons_against.append(held_back)
+                decision.reasons_for.append(
+                    f"Learning trade: bought anyway at {self.config.exploration_risk_fraction:.0%} of the normal size"
+                )
 
             allowed = [
                 s for s in decision.contributing_signals
@@ -506,7 +526,8 @@ class NeuravexAgent:
         size = calculate_position_size(
             account_equity=state.equity, entry_price=entry, stop_loss_price=plan.stop_loss,
             confidence=decision.confidence,
-            max_trade_risk=self.config.max_trade_risk * self._verdict.risk_multiplier,
+            max_trade_risk=self.config.max_trade_risk * self._verdict.risk_multiplier
+            * (self.config.exploration_risk_fraction if exploration else 1.0),
             max_position_size_fraction=self.config.max_position_size,
             current_portfolio_exposure_fraction=current_exposure_fraction,
             max_portfolio_exposure_fraction=self.config.max_portfolio_exposure,
@@ -743,16 +764,19 @@ class NeuravexAgent:
         state.open_positions.pop(symbol, None)
         state.last_signal_time_by_symbol[symbol] = self._now()
 
-    async def _market_breadth(self, period: int) -> float:
-        if self._breadth is None:
+    async def _market_breadth(self, period: int, inverse: bool = False) -> float:
+        """Share of the market above its EMA, counted over the buy instruments
+        or over the shorts only (see inverse.py), never mixed."""
+        if inverse not in self._breadth:
+            symbols = [s for s in self.config.symbols if is_inverse(s) == inverse] or self.config.symbols
             above = 0
-            for symbol in self.config.symbols:
+            for symbol in symbols:
                 candles = await self.exchange.get_candles(symbol, self.config.timeframe, self.config.candle_limit)
                 if self.config.closed_candles_only:
                     candles = self._closed_candles(candles)
                 above += _above_ema(np.array([c.close for c in candles]), period)
-            self._breadth = above / len(self.config.symbols)
-        return self._breadth
+            self._breadth[inverse] = above / len(symbols)
+        return self._breadth[inverse]
 
     def _timeframe_seconds(self) -> int:
         seconds = _TIMEFRAME_SECONDS.get(self.config.timeframe)

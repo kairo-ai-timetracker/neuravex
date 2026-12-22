@@ -5,6 +5,8 @@ routes these belong to. Only these coins have a usable route.
 """
 from __future__ import annotations
 
+from trading_engine.execution.inverse import inverse_of
+
 ROUND_TRIP_COST = {
     "WETH/USDC": 0.0037,
     "LINK/USDC": 0.0063,
@@ -22,7 +24,11 @@ SIM_ONLY_COST = {
     f"{coin}/USDC": 0.003
     for coin in ("SOL", "XRP", "ADA", "DOGE", "AVAX", "DOT", "LTC", "BCH", "ATOM", "NEAR")
 }
+# A short (inverse instrument, see inverse.py) costs the same to trade plus
+# roughly what a short pays in funding over a typical holding period.
+INVERSE_EXTRA_COST = 0.002
 SIMULATION_COST = {**ROUND_TRIP_COST, **SIM_ONLY_COST}
+SIMULATION_COST.update({inverse_of(s): c + INVERSE_EXTRA_COST for s, c in list(SIMULATION_COST.items())})
 
 
 def slippage_bps_by_symbol(taker_fee: float = 0.001) -> dict[str, float]:

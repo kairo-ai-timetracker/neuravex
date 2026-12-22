@@ -19,5 +19,6 @@ class TestSimulationOnlyCoins(unittest.TestCase):
     def test_simulation_only_coins_never_reach_the_wallet(self):
         from trading_engine.execution.route_costs import SIM_ONLY_COST, SIMULATION_COST
         self.assertFalse(set(SIM_ONLY_COST) & set(ROUND_TRIP_COST))
-        self.assertEqual(set(SIMULATION_COST), set(SIM_ONLY_COST) | set(ROUND_TRIP_COST))
+        from trading_engine.execution.inverse import with_inverse
+        self.assertEqual(set(SIMULATION_COST), set(with_inverse([*SIM_ONLY_COST, *ROUND_TRIP_COST])))
         self.assertIn("SOL/USDC", slippage_bps_by_symbol())
