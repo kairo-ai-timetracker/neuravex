@@ -23,6 +23,7 @@ from backend.app.api.execution import router as execution_router
 from backend.app.api.notifications import router as notifications_router
 from backend.app.api.portfolios import router as portfolios_router
 from backend.app.api.learning import router as learning_router
+from backend.app.api.export import router as export_router
 from backend.app.api.settings import router as settings_router
 from backend.app.api.websocket import router as websocket_router
 from backend.app.core.rate_limit import RateLimitMiddleware
@@ -64,6 +65,7 @@ app.include_router(portfolios_router)
 app.include_router(learning_router)
 app.include_router(settings_router)
 app.include_router(emergency_router)
+app.include_router(export_router)
 app.include_router(websocket_router)
 
 

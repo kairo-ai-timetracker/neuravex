@@ -942,7 +942,23 @@ def run_nightly_learning(rounds: int = 1) -> str:
                     account_id=account_id, kind="error",
                     message=f"Learning skipped tonight: {type(e).__name__}", details={"error": str(e)[:500]},
                 ))
+    if rounds == 1:
+        write_journal()
     return "ok"
+
+
+@celery_app.task(name="backend.app.core.tasks.write_journal")
+def write_journal() -> str:
+    """Appends tonight's results to the learning journal on GitHub (journal.py)."""
+    from backend.app.core.journal import append_to_github, journal_entry
+    try:
+        now = datetime.utcnow()
+        with get_session() as session:
+            entry = journal_entry(session, now, status_lines, market_of)
+        return "pushed" if append_to_github(entry, now) else "logged"
+    except Exception as e:  # noqa: BLE001 — the journal must never break the learning
+        logger.exception("Could not write the learning journal: %s", e)
+        return "failed"
 
 
 @celery_app.task(name="backend.app.core.tasks.run_full_learning")

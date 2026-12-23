@@ -276,6 +276,34 @@ class TestLearnedRulesInProduction(unittest.TestCase):
         self.assertIn("closed trades since start 1 (result +12.50 USD), last 24h 1", text)
         self.assertIn("rules_kept: Nothing beat it", text)
 
+    def test_journal_entry_and_push(self):
+        import base64, json
+        import httpx
+        from backend.app.core.journal import append_to_github, journal_entry
+        self.session.add(m.AccountSettings(account_id=self.account.id, symbols=[], paper_trading_enabled=True,
+                                           paper_starting_balance=1000.0, paper_balances={"USDC": 1000.0}))
+        self.session.add(m.LearningEvent(account_id=str(self.account.id), kind="rules_kept", message="Nothing beat it",
+                                         created_at=datetime(2026, 12, 2, 1, 45)))
+        self.session.flush()
+        now = datetime(2026, 12, 2, 2, 0)
+        entry = journal_entry(self.session, now, tasks.status_lines, tasks.market_of)
+        self.assertIn("## 2026-12-02", entry)
+        self.assertIn("rules_kept: Nothing beat it", entry)
+        self.assertIn("stand [", entry)
+
+        sent = {}
+        def handler(request):
+            if request.method == "GET":
+                return httpx.Response(200, json={"sha": "abc", "content": base64.b64encode(b"# December\n\nold\n").decode()})
+            sent.update(json.loads(request.content))
+            return httpx.Response(200, json={})
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        self.assertTrue(append_to_github(entry, now, token="t", repo="o/r", client=client))
+        written = base64.b64decode(sent["content"]).decode()
+        self.assertTrue(written.startswith("# December\n\nold\n\n## 2026-12-02"))
+        self.assertEqual(sent["sha"], "abc")
+        self.assertFalse(append_to_github(entry, now, token=""))
+
 
 if __name__ == "__main__":
     unittest.main()
