@@ -90,6 +90,17 @@ class TestEntryFilters(unittest.TestCase):
         wide = atr_stop_price(110.0, closes + 1, closes - 1, closes, 3.0)
         self.assertAlmostEqual(110.0 - wide, 2 * (110.0 - narrow))
 
+    def test_trailing_stop_follows_the_price_up_and_never_down(self):
+        from trading_engine.risk.exits import trailing_stop_price
+        closes = np.linspace(100, 120, 50)
+        highs, lows = closes + 1, closes - 1  # ATR about 2
+        self.assertEqual(trailing_stop_price(97.0, highs, lows, closes, [], 2.0), 97.0)
+        self.assertEqual(trailing_stop_price(97.0, highs, lows, closes, [110, 120], None), 97.0)
+        trail = trailing_stop_price(97.0, highs, lows, closes, [110, 120], 2.0)
+        self.assertGreater(trail, 110.0)
+        self.assertLess(trail, 120.0)
+        self.assertEqual(trailing_stop_price(119.0, highs, lows, closes, [110, 120], 2.0), 119.0)
+
     def test_metals_starts_with_the_old_rules(self):
         self.assertIsNone(STARTING_RULES["metals"]["entry_trend_ema"])
         self.assertEqual(STARTING_RULES["stocks"]["stop_atr_multiple"], 3.0)

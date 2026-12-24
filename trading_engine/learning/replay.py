@@ -31,7 +31,7 @@ from trading_engine.decision_engine import Decision, ScoreBreakdown  # noqa: E40
 from trading_engine.execution.exchange_interface import Candle, OrderType, Side  # noqa: E402
 from trading_engine.execution.paper_exchange import PaperExchange  # noqa: E402
 from trading_engine.execution.public_market_data import CoinbasePublicMarketDataExchange  # noqa: E402
-from trading_engine.risk.exits import atr_stop_price, evaluate_exit  # noqa: E402
+from trading_engine.risk.exits import atr_stop_price, evaluate_exit, trailing_stop_price  # noqa: E402
 from trading_engine.risk.risk_engine import (  # noqa: E402
     DRAWDOWN_HALT_COOLDOWN, PortfolioState, RiskLimitBreach, check_account_wide_limits,
 )
@@ -198,10 +198,14 @@ class ReplayExchange(PaperExchange):
         self.closed: list[ClosedTrade] = []
         self.now: datetime | None = None
         self.next_sell_reason = "signal"
+        # When each held asset was first bought, for the trailing stop.
+        self.entry_time: dict[str, datetime] = {}
 
     async def create_order(self, symbol, side, order_type, quantity, price=None):
         base = symbol.split("/")[0]
         basis = self._cost_basis.get(base)
+        if side == Side.buy and basis is None:
+            self.entry_time[base] = self.now
         result = await super().create_order(symbol, side, order_type, quantity, price)
         self.orders += 1
         self.fees += result.fee
@@ -355,7 +359,7 @@ def _exit_decision(symbol: str, reason: str, detail: str) -> Decision:
 
 
 async def exit_sweep(mode: str, exchange: ReplayExchange, store: ReplayStore, views: dict, now_ts: int,
-                     take_profit: float | None, stop_atr: float = 1.5) -> None:
+                     take_profit: float | None, stop_atr: float = 1.5, trail_atr: float | None = None) -> None:
     """Mirrors tasks.py's simulated exit sweep (new) or the old
     _apply_per_trade_take_profit (old)."""
     basis = exchange.get_cost_basis()
@@ -373,8 +377,13 @@ async def exit_sweep(mode: str, exchange: ReplayExchange, store: ReplayStore, vi
             continue
         candles, _ = views[symbol].at(now_ts)
         closed = [c for c in candles if c.open_time.timestamp() + views[symbol].tf <= now_ts]
-        stop = atr_stop_price(basis[asset], np.array([c.high for c in closed]),
-                              np.array([c.low for c in closed]), np.array([c.close for c in closed]), stop_atr)
+        highs, lows = np.array([c.high for c in closed]), np.array([c.low for c in closed])
+        closes = np.array([c.close for c in closed])
+        stop = atr_stop_price(basis[asset], highs, lows, closes, stop_atr)
+        entered = exchange.entry_time.get(asset)
+        if trail_atr and entered is not None:
+            since = [c.close for c in closed if c.open_time.replace(tzinfo=None) + timedelta(seconds=views[symbol].tf) > entered]
+            stop = trailing_stop_price(stop, highs, lows, closes, since, trail_atr)
         exit_ = evaluate_exit(quantity=qty, cost_basis=basis[asset], price=price, stop_price=stop,
                               take_profit_usdc=take_profit)
         if exit_ is None:
@@ -476,7 +485,8 @@ async def replay(args) -> dict:
         if halted:
             halted_steps += 1
             first_halt = first_halt or now
-        await exit_sweep(args.mode, exchange, store, views, now_ts, args.take_profit, config.stop_atr_multiple)
+        await exit_sweep(args.mode, exchange, store, views, now_ts, args.take_profit, config.stop_atr_multiple,
+                         config.trailing_atr_multiple)
 
         equity = store.equity()
         store.equity_history.append((now, equity))

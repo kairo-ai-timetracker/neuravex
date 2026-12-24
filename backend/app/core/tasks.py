@@ -23,7 +23,7 @@ from trading_engine.decision_engine import Decision, ScoreBreakdown
 from trading_engine.execution.exchange_interface import OrderType, Side
 from trading_engine.execution.paper_exchange import PaperExchange
 from trading_engine.execution.public_market_data import PublicMarketDataExchange
-from trading_engine.risk.exits import DEFAULT_SELL_COST_RATE, atr_stop_price, evaluate_exit
+from trading_engine.risk.exits import DEFAULT_SELL_COST_RATE, atr_stop_price, evaluate_exit, trailing_stop_price
 from trading_engine.strategies.breakout import BreakoutStrategy
 from trading_engine.strategies.mean_reversion import MeanReversionStrategy
 from trading_engine.strategies.momentum import MomentumStrategy
@@ -196,9 +196,26 @@ def _closed_candles(candles: list, timeframe_seconds: int = _TIMEFRAME_SECONDS) 
     return [c for c in candles if c.open_time + timedelta(seconds=timeframe_seconds) <= now]
 
 
+def _entry_time(session, account_id: str, symbol: str) -> datetime | None:
+    """When the position now held in `symbol` was opened: the first buy after
+    the last sell, from the stored orders."""
+    rows = (
+        session.query(m.Order.created_at, m.Order.side)
+        .filter(m.Order.account_id == str(account_id), m.Order.symbol == symbol)
+        .order_by(m.Order.created_at.desc()).limit(50).all()
+    )
+    entered = None
+    for created_at, side in rows:  # newest first
+        if getattr(side, "value", side) == "sell":
+            break
+        entered = created_at
+    return entered
+
+
 async def _apply_simulated_exits(
     exchange: PaperExchange, store: SqlDataStore, account_id: str,
     last_prices: dict[str, float], take_profit_usdc: float | None, stop_atr_multiple: float = 1.5,
+    trailing_atr_multiple: float | None = None,
 ) -> None:
     """
     Per-position exits for SIMULATION, run after the normal tick so it
@@ -223,10 +240,15 @@ async def _apply_simulated_exits(
         if entry_price is None or price is None:
             continue
         candles = _closed_candles(await exchange.get_candles(symbol, _TIMEFRAME, _CANDLE_LIMIT))
-        stop = atr_stop_price(
-            entry_price, np.array([c.high for c in candles]), np.array([c.low for c in candles]),
-            np.array([c.close for c in candles]), stop_atr_multiple,
-        )
+        highs, lows = np.array([c.high for c in candles]), np.array([c.low for c in candles])
+        closes = np.array([c.close for c in candles])
+        stop = atr_stop_price(entry_price, highs, lows, closes, stop_atr_multiple)
+        if trailing_atr_multiple:
+            entered = _entry_time(store.session, account_id, symbol)
+            if entered is not None:
+                tf = timedelta(seconds=_TIMEFRAME_SECONDS)
+                since = [c.close for c in candles if c.open_time.replace(tzinfo=None) + tf > entered]
+                stop = trailing_stop_price(stop, highs, lows, closes, since, trailing_atr_multiple)
         exit_ = evaluate_exit(
             quantity=quantity, cost_basis=entry_price, price=price, stop_price=stop,
             take_profit_usdc=take_profit_usdc,
@@ -587,7 +609,7 @@ def run_agent_tick() -> str:
                     asyncio.run(
                         _apply_simulated_exits(
                             exchange, store, account.id, last_prices, account_settings.max_balance_target,
-                            agent.config.stop_atr_multiple,
+                            agent.config.stop_atr_multiple, agent.config.trailing_atr_multiple,
                         )
                     )
                     _persist_paper_state(store, account.id, account_settings, exchange, last_prices)
@@ -823,7 +845,9 @@ def _learning_inputs(session, account: m.Account) -> dict | None:
     first, last = snapshots.first(), snapshots.order_by(None).order_by(m.PortfolioSnapshot.taken_at.desc()).first()
     return {
         "market": market, "symbols": symbols,
-        "params": (learned.params if learned else None) or dict(STARTING_RULES.get(market, STARTING_RULES[CRYPTO])),
+        # Starting rules first, so a rule added later (the trailing stop) is
+        # there for accounts whose learned rules predate it.
+        "params": {**STARTING_RULES.get(market, STARTING_RULES[CRYPTO]), **((learned.params if learned else None) or {})},
         "next_parameter": learned.next_parameter if learned else 0,
         "own_trades": own_trades,
         "equity": account_settings.paper_starting_balance or 10_000.0,

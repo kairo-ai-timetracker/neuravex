@@ -167,6 +167,9 @@ class AgentConfig:
     exploration_risk_fraction: float | None = None
     # Stop distance in ATRs, used for both sizing and the stop itself.
     stop_atr_multiple: float = 1.5
+    # If set, the stop follows the price up: highest close since the entry
+    # minus this many ATRs (trading_engine/risk/exits.py). None = fixed stop.
+    trailing_atr_multiple: float | None = None
     # Learned from closed trades (trading_engine/learning/trade_model.py):
     # new positions whose chance of winning is below the threshold are held back.
     entry_model: dict | None = None

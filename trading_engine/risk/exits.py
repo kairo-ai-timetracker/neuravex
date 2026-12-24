@@ -61,6 +61,21 @@ def atr_stop_price(
     ).stop_loss
 
 
+def trailing_stop_price(
+    stop: float | None, highs: np.ndarray, lows: np.ndarray, closes: np.ndarray,
+    closes_since_entry: list[float] | np.ndarray, trail_multiple: float | None,
+) -> float | None:
+    """A stop that follows the price up (December 2026): the highest close
+    since the entry minus trail_multiple x ATR, once that is above the
+    normal stop. It never moves down, so profit made is partly locked in."""
+    if not trail_multiple or stop is None or len(closes_since_entry) == 0 or len(closes) < 15:
+        return stop
+    atr_value = float(atr(highs, lows, closes)[-1])
+    if not np.isfinite(atr_value) or atr_value <= 0:
+        return stop
+    return max(stop, float(np.max(closes_since_entry)) - trail_multiple * atr_value)
+
+
 def net_profit_if_sold(quantity: float, cost_basis: float, price: float, sell_cost_rate: float) -> float:
     """Profit realized by selling `quantity` at `price` now, after the sell's
     fee + slippage. cost_basis already includes the buy-side fee."""
