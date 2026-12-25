@@ -359,7 +359,8 @@ def _exit_decision(symbol: str, reason: str, detail: str) -> Decision:
 
 
 async def exit_sweep(mode: str, exchange: ReplayExchange, store: ReplayStore, views: dict, now_ts: int,
-                     take_profit: float | None, stop_atr: float = 1.5, trail_atr: float | None = None) -> None:
+                     take_profit: float | None, stop_atr: float = 1.5, trail_atr: float | None = None,
+                     take_profit_pct: float | None = None) -> None:
     """Mirrors tasks.py's simulated exit sweep (new) or the old
     _apply_per_trade_take_profit (old)."""
     basis = exchange.get_cost_basis()
@@ -385,7 +386,7 @@ async def exit_sweep(mode: str, exchange: ReplayExchange, store: ReplayStore, vi
             since = [c.close for c in closed if c.open_time.replace(tzinfo=None) + timedelta(seconds=views[symbol].tf) > entered]
             stop = trailing_stop_price(stop, highs, lows, closes, since, trail_atr)
         exit_ = evaluate_exit(quantity=qty, cost_basis=basis[asset], price=price, stop_price=stop,
-                              take_profit_usdc=take_profit)
+                              take_profit_usdc=take_profit, take_profit_pct=take_profit_pct)
         if exit_ is None:
             continue
         exchange.next_sell_reason = exit_.reason
@@ -486,7 +487,7 @@ async def replay(args) -> dict:
             halted_steps += 1
             first_halt = first_halt or now
         await exit_sweep(args.mode, exchange, store, views, now_ts, args.take_profit, config.stop_atr_multiple,
-                         config.trailing_atr_multiple)
+                         config.trailing_atr_multiple, config.take_profit_pct)
 
         equity = store.equity()
         store.equity_history.append((now, equity))

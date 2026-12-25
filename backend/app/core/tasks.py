@@ -215,7 +215,7 @@ def _entry_time(session, account_id: str, symbol: str) -> datetime | None:
 async def _apply_simulated_exits(
     exchange: PaperExchange, store: SqlDataStore, account_id: str,
     last_prices: dict[str, float], take_profit_usdc: float | None, stop_atr_multiple: float = 1.5,
-    trailing_atr_multiple: float | None = None,
+    trailing_atr_multiple: float | None = None, take_profit_pct: float | None = None,
 ) -> None:
     """
     Per-position exits for SIMULATION, run after the normal tick so it
@@ -251,7 +251,7 @@ async def _apply_simulated_exits(
                 stop = trailing_stop_price(stop, highs, lows, closes, since, trailing_atr_multiple)
         exit_ = evaluate_exit(
             quantity=quantity, cost_basis=entry_price, price=price, stop_price=stop,
-            take_profit_usdc=take_profit_usdc,
+            take_profit_usdc=take_profit_usdc, take_profit_pct=take_profit_pct,
         )
         if exit_ is None:
             continue
@@ -610,6 +610,7 @@ def run_agent_tick() -> str:
                         _apply_simulated_exits(
                             exchange, store, account.id, last_prices, account_settings.max_balance_target,
                             agent.config.stop_atr_multiple, agent.config.trailing_atr_multiple,
+                            agent.config.take_profit_pct,
                         )
                     )
                     _persist_paper_state(store, account.id, account_settings, exchange, last_prices)

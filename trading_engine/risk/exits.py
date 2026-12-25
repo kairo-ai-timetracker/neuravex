@@ -90,6 +90,7 @@ def evaluate_exit(
     stop_price: float | None,
     take_profit_usdc: float | None,
     sell_cost_rate: float = DEFAULT_SELL_COST_RATE,
+    take_profit_pct: float | None = None,
 ) -> ExitDecision | None:
     """Stop-loss first (protecting capital wins ties), then take-profit."""
     if quantity <= 0 or cost_basis <= 0 or price <= 0:
@@ -104,5 +105,11 @@ def evaluate_exit(
         return ExitDecision(
             "take_profit", net,
             f"est. net profit {net:.2f} >= target {take_profit_usdc:.2f} after sell costs",
+        )
+    # Automatic profit target in percent (December 2026), also net of costs.
+    if take_profit_pct and net >= quantity * cost_basis * take_profit_pct / 100:
+        return ExitDecision(
+            "take_profit", net,
+            f"est. net profit {net:.2f} >= {take_profit_pct}% of the position after sell costs",
         )
     return None

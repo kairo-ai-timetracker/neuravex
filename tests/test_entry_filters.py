@@ -90,6 +90,13 @@ class TestEntryFilters(unittest.TestCase):
         wide = atr_stop_price(110.0, closes + 1, closes - 1, closes, 3.0)
         self.assertAlmostEqual(110.0 - wide, 2 * (110.0 - narrow))
 
+    def test_percent_take_profit_counts_profit_after_costs(self):
+        from trading_engine.risk.exits import evaluate_exit
+        kw = dict(quantity=10, cost_basis=100.0, stop_price=None, take_profit_usdc=None, take_profit_pct=3.0)
+        self.assertIsNone(evaluate_exit(price=103.0, **kw))  # 3% gross is under 3% after costs
+        self.assertEqual(evaluate_exit(price=103.5, **kw).reason, "take_profit")
+        self.assertIsNone(evaluate_exit(price=110.0, **{**kw, "take_profit_pct": None}))
+
     def test_trailing_stop_follows_the_price_up_and_never_down(self):
         from trading_engine.risk.exits import trailing_stop_price
         closes = np.linspace(100, 120, 50)

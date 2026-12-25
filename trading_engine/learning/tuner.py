@@ -53,21 +53,24 @@ CHOICES: dict[str, list] = {
     "min_agreeing_strategies": [1, 2],
     "signal_exit_ema": [None, 20, 50],
     "trailing_atr_multiple": [None, 2.0, 3.0],
+    # Automatic profit target in percent (tested 2026-12-24: worse in every
+    # market, so it starts off; the nightly learning can switch it on).
+    "take_profit_pct": [None, 3.0, 6.0],
 }
 PARAMETERS = list(CHOICES)
 
 # Where each market starts (chosen by hand in November 2026, see backend tasks.py).
 STARTING_RULES: dict[str, dict] = {
     "crypto": {"stop_atr_multiple": 3.0, "entry_trend_ema": 200, "entry_min_breadth": 0.5,
-               "min_agreeing_strategies": 1, "signal_exit_ema": 20, "trailing_atr_multiple": None},
+               "min_agreeing_strategies": 1, "signal_exit_ema": 20, "trailing_atr_multiple": None, "take_profit_pct": None},
     # Trailing stop 2.0 for stocks since 2026-12-24: better on the past 540 days
     # (-1.0% / -0.0% vs -4.5% / -1.5%) and in the old crashes (-5.3% vs -6.0%
     # on average, deepest drop 15.6% vs 18.3%). Not for crypto and metals:
     # worse there (learning_journal 2026-12-24).
     "stocks": {"stop_atr_multiple": 3.0, "entry_trend_ema": 200, "entry_min_breadth": 0.5,
-               "min_agreeing_strategies": 1, "signal_exit_ema": 20, "trailing_atr_multiple": 2.0},
+               "min_agreeing_strategies": 1, "signal_exit_ema": 20, "trailing_atr_multiple": 2.0, "take_profit_pct": None},
     "metals": {"stop_atr_multiple": 1.5, "entry_trend_ema": None, "entry_min_breadth": None,
-               "min_agreeing_strategies": 1, "signal_exit_ema": 20, "trailing_atr_multiple": None},
+               "min_agreeing_strategies": 1, "signal_exit_ema": 20, "trailing_atr_multiple": None, "take_profit_pct": None},
 }
 
 
@@ -81,6 +84,8 @@ def describe(params: dict) -> str:
         parts.append(f"{params['min_agreeing_strategies']} strategies must agree")
     exit_ema = params.get("signal_exit_ema")
     parts.append(f"sells on signal below EMA{exit_ema}" if exit_ema else "sells on any sell signal")
+    if params.get("take_profit_pct"):
+        parts.append(f"takes profit at +{params['take_profit_pct']}%")
     if params.get("trailing_atr_multiple"):
         parts.append(f"stop follows the price up ({params['trailing_atr_multiple']}x ATR)")
     return ", ".join(parts)

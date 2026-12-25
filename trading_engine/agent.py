@@ -170,6 +170,9 @@ class AgentConfig:
     # If set, the stop follows the price up: highest close since the entry
     # minus this many ATRs (trading_engine/risk/exits.py). None = fixed stop.
     trailing_atr_multiple: float | None = None
+    # If set, sell automatically once the profit after costs reaches this
+    # percentage of the position (trading_engine/risk/exits.py).
+    take_profit_pct: float | None = None
     # Learned from closed trades (trading_engine/learning/trade_model.py):
     # new positions whose chance of winning is below the threshold are held back.
     entry_model: dict | None = None
